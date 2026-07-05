@@ -17,6 +17,14 @@ type conversationAffinityRecord struct {
 	ExpiresAt    time.Time
 }
 
+type conversationAffinityLookupState int
+
+const (
+	conversationAffinityMissing conversationAffinityLookupState = iota
+	conversationAffinityFresh
+	conversationAffinityStale
+)
+
 type conversationAffinityStore struct {
 	mu    sync.Mutex
 	items map[string]conversationAffinityRecord
@@ -61,21 +69,35 @@ func extractConversationAffinitySeed(rawBody []byte) string {
 }
 
 func (s *conversationAffinityStore) get(id string) (string, bool) {
+	key, state := s.getWithSoftExpiry(id, false, 0)
+	return key, state == conversationAffinityFresh
+}
+
+func (s *conversationAffinityStore) getWithSoftExpiry(id string, allowStale bool, staleWindow time.Duration) (string, conversationAffinityLookupState) {
 	id = strings.TrimSpace(id)
 	if s == nil || id == "" {
-		return "", false
+		return "", conversationAffinityMissing
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.items[id]
 	if !ok {
-		return "", false
+		return "", conversationAffinityMissing
 	}
-	if !record.ExpiresAt.IsZero() && time.Now().After(record.ExpiresAt) {
+	key := strings.TrimSpace(record.PreferredKey)
+	if key == "" {
 		delete(s.items, id)
-		return "", false
+		return "", conversationAffinityMissing
 	}
-	return strings.TrimSpace(record.PreferredKey), strings.TrimSpace(record.PreferredKey) != ""
+	now := time.Now()
+	if !record.ExpiresAt.IsZero() && now.After(record.ExpiresAt) {
+		if allowStale && staleWindow > 0 && now.Before(record.ExpiresAt.Add(staleWindow)) {
+			return key, conversationAffinityStale
+		}
+		delete(s.items, id)
+		return "", conversationAffinityMissing
+	}
+	return key, conversationAffinityFresh
 }
 
 func (s *conversationAffinityStore) set(id, key string) {

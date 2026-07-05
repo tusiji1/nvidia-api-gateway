@@ -53,44 +53,58 @@ type updateAPIKeyStatusRequest struct {
 }
 
 type systemConfigResponse struct {
-	UpstreamBaseURL         string `json:"upstreamBaseURL"`
-	SchedulerStrategy       string `json:"schedulerStrategy"`
-	MaxRetries              int    `json:"maxRetries"`
-	MaxConcurrency          int    `json:"maxConcurrency"`
-	RequestTimeoutSecond    int    `json:"requestTimeoutSecond"`
-	UpstreamProxyURL        string `json:"upstreamProxyURL"`
-	UpstreamProxyID         uint   `json:"upstreamProxyId,omitempty"`
-	GatewayBaseURL          string `json:"gatewayBaseURL"`
-	FirstByteTimeoutMs      int    `json:"firstByteTimeoutMs"`
-	HealthProbeTimeoutSec   int    `json:"healthProbeTimeoutSecond"`
-	StreamIdleTimeoutSec    int    `json:"streamIdleTimeoutSecond"`
-	StreamKeepAliveSec      int    `json:"streamKeepAliveSecond"`
-	TransportRetryCount     int    `json:"transportRetryCount"`
-	TransportRetryBackoffMs int    `json:"transportRetryBackoffMs"`
-	EnableOpenAI            bool   `json:"enableOpenAI"`
-	EnableClaude            bool   `json:"enableClaude"`
-	EnableGemini            bool   `json:"enableGemini"`
-	AnonymousAccess         bool   `json:"anonymousAccess"`
+	UpstreamBaseURL              string `json:"upstreamBaseURL"`
+	SchedulerStrategy            string `json:"schedulerStrategy"`
+	MaxRetries                   int    `json:"maxRetries"`
+	MaxConcurrency               int    `json:"maxConcurrency"`
+	RequestTimeoutSecond         int    `json:"requestTimeoutSecond"`
+	UpstreamProxyURL             string `json:"upstreamProxyURL"`
+	UpstreamProxyID              uint   `json:"upstreamProxyId,omitempty"`
+	GatewayBaseURL               string `json:"gatewayBaseURL"`
+	FirstByteTimeoutMs           int    `json:"firstByteTimeoutMs"`
+	HealthProbeTimeoutSec        int    `json:"healthProbeTimeoutSecond"`
+	StreamIdleTimeoutSec         int    `json:"streamIdleTimeoutSecond"`
+	StreamKeepAliveSec           int    `json:"streamKeepAliveSecond"`
+	TransportRetryCount          int    `json:"transportRetryCount"`
+	TransportRetryBackoffMs      int    `json:"transportRetryBackoffMs"`
+	AffinitySoftExpiryEnabled    bool   `json:"affinitySoftExpiryEnabled"`
+	AffinitySoftExpirySec        int    `json:"affinitySoftExpirySecond"`
+	HedgedRequestsEnabled        bool   `json:"hedgedRequestsEnabled"`
+	HedgedRequestDelayMs         int    `json:"hedgedRequestDelayMs"`
+	LatencyAwareSelectionEnabled bool   `json:"latencyAwareSelectionEnabled"`
+	LatencyAwareMinSamples       int    `json:"latencyAwareMinSamples"`
+	LatencyAwareEwmaAlpha        int    `json:"latencyAwareEwmaAlpha"`
+	EnableOpenAI                 bool   `json:"enableOpenAI"`
+	EnableClaude                 bool   `json:"enableClaude"`
+	EnableGemini                 bool   `json:"enableGemini"`
+	AnonymousAccess              bool   `json:"anonymousAccess"`
 }
 
 type updateSystemConfigRequest struct {
-	UpstreamBaseURL         *string `json:"upstreamBaseURL"`
-	SchedulerStrategy       *string `json:"schedulerStrategy"`
-	MaxRetries              *int    `json:"maxRetries"`
-	MaxConcurrency          *int    `json:"maxConcurrency"`
-	RequestTimeoutSecond    *int    `json:"requestTimeoutSecond"`
-	UpstreamProxyURL        *string `json:"upstreamProxyURL"`
-	UpstreamProxyID         *uint   `json:"upstreamProxyId,omitempty"`
-	FirstByteTimeoutMs      *int    `json:"firstByteTimeoutMs"`
-	HealthProbeTimeoutSec   *int    `json:"healthProbeTimeoutSecond"`
-	StreamIdleTimeoutSec    *int    `json:"streamIdleTimeoutSecond"`
-	StreamKeepAliveSec      *int    `json:"streamKeepAliveSecond"`
-	TransportRetryCount     *int    `json:"transportRetryCount"`
-	TransportRetryBackoffMs *int    `json:"transportRetryBackoffMs"`
-	EnableOpenAI            *bool   `json:"enableOpenAI"`
-	EnableClaude            *bool   `json:"enableClaude"`
-	EnableGemini            *bool   `json:"enableGemini"`
-	AnonymousAccess         *bool   `json:"anonymousAccess"`
+	UpstreamBaseURL              *string `json:"upstreamBaseURL"`
+	SchedulerStrategy            *string `json:"schedulerStrategy"`
+	MaxRetries                   *int    `json:"maxRetries"`
+	MaxConcurrency               *int    `json:"maxConcurrency"`
+	RequestTimeoutSecond         *int    `json:"requestTimeoutSecond"`
+	UpstreamProxyURL             *string `json:"upstreamProxyURL"`
+	UpstreamProxyID              *uint   `json:"upstreamProxyId,omitempty"`
+	FirstByteTimeoutMs           *int    `json:"firstByteTimeoutMs"`
+	HealthProbeTimeoutSec        *int    `json:"healthProbeTimeoutSecond"`
+	StreamIdleTimeoutSec         *int    `json:"streamIdleTimeoutSecond"`
+	StreamKeepAliveSec           *int    `json:"streamKeepAliveSecond"`
+	TransportRetryCount          *int    `json:"transportRetryCount"`
+	TransportRetryBackoffMs      *int    `json:"transportRetryBackoffMs"`
+	AffinitySoftExpiryEnabled    *bool   `json:"affinitySoftExpiryEnabled"`
+	AffinitySoftExpirySec        *int    `json:"affinitySoftExpirySecond"`
+	HedgedRequestsEnabled        *bool   `json:"hedgedRequestsEnabled"`
+	HedgedRequestDelayMs         *int    `json:"hedgedRequestDelayMs"`
+	LatencyAwareSelectionEnabled *bool   `json:"latencyAwareSelectionEnabled"`
+	LatencyAwareMinSamples       *int    `json:"latencyAwareMinSamples"`
+	LatencyAwareEwmaAlpha        *int    `json:"latencyAwareEwmaAlpha"`
+	EnableOpenAI                 *bool   `json:"enableOpenAI"`
+	EnableClaude                 *bool   `json:"enableClaude"`
+	EnableGemini                 *bool   `json:"enableGemini"`
+	AnonymousAccess              *bool   `json:"anonymousAccess"`
 }
 
 func AddAPIKey(sched *scheduler.Scheduler) fiber.Handler {
@@ -486,6 +500,27 @@ func UpdateSystemConfig(sched *scheduler.Scheduler) fiber.Handler {
 			if req.TransportRetryBackoffMs != nil {
 				cfg.TransportRetryBackoffMs = *req.TransportRetryBackoffMs
 			}
+			if req.AffinitySoftExpiryEnabled != nil {
+				cfg.AffinitySoftExpiryEnabled = *req.AffinitySoftExpiryEnabled
+			}
+			if req.AffinitySoftExpirySec != nil {
+				cfg.AffinitySoftExpirySec = *req.AffinitySoftExpirySec
+			}
+			if req.HedgedRequestsEnabled != nil {
+				cfg.HedgedRequestsEnabled = *req.HedgedRequestsEnabled
+			}
+			if req.HedgedRequestDelayMs != nil {
+				cfg.HedgedRequestDelayMs = *req.HedgedRequestDelayMs
+			}
+			if req.LatencyAwareSelectionEnabled != nil {
+				cfg.LatencyAwareSelectionEnabled = *req.LatencyAwareSelectionEnabled
+			}
+			if req.LatencyAwareMinSamples != nil {
+				cfg.LatencyAwareMinSamples = *req.LatencyAwareMinSamples
+			}
+			if req.LatencyAwareEwmaAlpha != nil {
+				cfg.LatencyAwareEwmaAlpha = *req.LatencyAwareEwmaAlpha
+			}
 			if req.EnableOpenAI != nil {
 				cfg.EnableOpenAI = *req.EnableOpenAI
 			}
@@ -525,24 +560,31 @@ func UpdateSystemConfig(sched *scheduler.Scheduler) fiber.Handler {
 func newSystemConfigResponse(cfg models.SystemConfig) systemConfigResponse {
 	cfg = models.NormalizeSystemConfig(cfg)
 	return systemConfigResponse{
-		UpstreamBaseURL:         cfg.UpstreamBaseURL,
-		SchedulerStrategy:       cfg.SchedulerStrategy,
-		MaxRetries:              cfg.MaxRetries,
-		MaxConcurrency:          cfg.MaxConcurrency,
-		RequestTimeoutSecond:    cfg.RequestTimeoutSecond,
-		UpstreamProxyURL:        cfg.UpstreamProxyURL,
-		UpstreamProxyID:         cfg.UpstreamProxyID,
-		GatewayBaseURL:          gatewayBaseURL(),
-		FirstByteTimeoutMs:      cfg.FirstByteTimeoutMs,
-		HealthProbeTimeoutSec:   cfg.HealthProbeTimeoutSec,
-		StreamIdleTimeoutSec:    cfg.StreamIdleTimeoutSec,
-		StreamKeepAliveSec:      cfg.StreamKeepAliveSec,
-		TransportRetryCount:     cfg.TransportRetryCount,
-		TransportRetryBackoffMs: cfg.TransportRetryBackoffMs,
-		EnableOpenAI:            cfg.EnableOpenAI,
-		EnableClaude:            cfg.EnableClaude,
-		EnableGemini:            cfg.EnableGemini,
-		AnonymousAccess:         cfg.AnonymousAccess,
+		UpstreamBaseURL:              cfg.UpstreamBaseURL,
+		SchedulerStrategy:            cfg.SchedulerStrategy,
+		MaxRetries:                   cfg.MaxRetries,
+		MaxConcurrency:               cfg.MaxConcurrency,
+		RequestTimeoutSecond:         cfg.RequestTimeoutSecond,
+		UpstreamProxyURL:             cfg.UpstreamProxyURL,
+		UpstreamProxyID:              cfg.UpstreamProxyID,
+		GatewayBaseURL:               gatewayBaseURL(),
+		FirstByteTimeoutMs:           cfg.FirstByteTimeoutMs,
+		HealthProbeTimeoutSec:        cfg.HealthProbeTimeoutSec,
+		StreamIdleTimeoutSec:         cfg.StreamIdleTimeoutSec,
+		StreamKeepAliveSec:           cfg.StreamKeepAliveSec,
+		TransportRetryCount:          cfg.TransportRetryCount,
+		TransportRetryBackoffMs:      cfg.TransportRetryBackoffMs,
+		AffinitySoftExpiryEnabled:    cfg.AffinitySoftExpiryEnabled,
+		AffinitySoftExpirySec:        cfg.AffinitySoftExpirySec,
+		HedgedRequestsEnabled:        cfg.HedgedRequestsEnabled,
+		HedgedRequestDelayMs:         cfg.HedgedRequestDelayMs,
+		LatencyAwareSelectionEnabled: cfg.LatencyAwareSelectionEnabled,
+		LatencyAwareMinSamples:       cfg.LatencyAwareMinSamples,
+		LatencyAwareEwmaAlpha:        cfg.LatencyAwareEwmaAlpha,
+		EnableOpenAI:                 cfg.EnableOpenAI,
+		EnableClaude:                 cfg.EnableClaude,
+		EnableGemini:                 cfg.EnableGemini,
+		AnonymousAccess:              cfg.AnonymousAccess,
 	}
 }
 

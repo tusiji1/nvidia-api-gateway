@@ -215,6 +215,89 @@ func (s *Scheduler) AcquireKey(ctx context.Context, maxConcurrency int) (string,
 	return str, nil
 }
 
+func (s *Scheduler) CandidateKeys(ctx context.Context, maxConcurrency int) ([]string, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if maxConcurrency <= 0 {
+		maxConcurrency = 1
+	}
+	if s.client == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		now := time.Now().Unix()
+		for key, until := range s.cooling {
+			if until < now {
+				delete(s.cooling, key)
+			}
+		}
+
+		keys := make([]string, 0, len(s.active))
+		for i := range s.active {
+			key := strings.TrimSpace(s.active[i].key)
+			if key == "" {
+				continue
+			}
+			if _, dead := s.dead[key]; dead {
+				continue
+			}
+			if until, cooling := s.cooling[key]; cooling && until >= now {
+				continue
+			}
+			if s.concurrency[key] >= maxConcurrency {
+				continue
+			}
+			keys = append(keys, key)
+		}
+		return keys, nil
+	}
+
+	weighted, err := s.client.ZRangeWithScores(ctx, "nvidia:keys:active", 0, -1).Result()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	keys := make([]string, 0, len(weighted))
+	for _, item := range weighted {
+		key, ok := item.Member.(string)
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			continue
+		}
+		dead, err := s.client.SIsMember(ctx, "nvidia:keys:dead", key).Result()
+		if err != nil {
+			return nil, err
+		}
+		if dead {
+			continue
+		}
+		coolUntilRaw, err := s.client.HGet(ctx, "key_cooling", key).Result()
+		if err != nil && err != redis.Nil {
+			return nil, err
+		}
+		if coolUntilRaw != "" {
+			if coolUntil, convErr := strconv.ParseInt(coolUntilRaw, 10, 64); convErr == nil && coolUntil >= now {
+				continue
+			}
+		}
+		currentRaw, err := s.client.Get(ctx, "concurrency:"+key).Result()
+		if err != nil && err != redis.Nil {
+			return nil, err
+		}
+		current := 0
+		if currentRaw != "" {
+			if parsed, convErr := strconv.Atoi(currentRaw); convErr == nil {
+				current = parsed
+			}
+		}
+		if current >= maxConcurrency {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 func (s *Scheduler) TryAcquireSpecificKey(ctx context.Context, key string, maxConcurrency int) (bool, error) {
 	if s == nil {
 		return false, nil

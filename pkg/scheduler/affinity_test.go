@@ -40,3 +40,30 @@ func TestTryAcquireSpecificKeyLocalScheduler(t *testing.T) {
 		t.Fatal("expected cooling key to remain unavailable")
 	}
 }
+
+func TestCandidateKeysLocalSchedulerFiltersUnavailableKeys(t *testing.T) {
+	sched := NewScheduler(nil)
+	ctx := context.Background()
+	for _, key := range []string{"key1", "key2", "key3"} {
+		if err := sched.AddKey(ctx, key, 1); err != nil {
+			t.Fatalf("AddKey %s failed: %v", key, err)
+		}
+	}
+	if _, err := sched.AcquireKey(ctx, 1); err != nil {
+		t.Fatalf("AcquireKey failed: %v", err)
+	}
+	if err := sched.MarkCooling(ctx, "key2", time.Minute); err != nil {
+		t.Fatalf("MarkCooling failed: %v", err)
+	}
+	if err := sched.MarkDead(ctx, "key3"); err != nil {
+		t.Fatalf("MarkDead failed: %v", err)
+	}
+
+	candidates, err := sched.CandidateKeys(ctx, 1)
+	if err != nil {
+		t.Fatalf("CandidateKeys failed: %v", err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("expected all keys to be filtered, got %#v", candidates)
+	}
+}

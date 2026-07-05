@@ -1,4 +1,4 @@
-﻿package gateway
+package gateway
 
 import (
 	"context"
@@ -126,6 +126,8 @@ func upstreamStageLabel(stage string) string {
 		return "调度器出错"
 	case "key_selected":
 		return "已选中上游 Key"
+	case "hedge_started":
+		return "已启动延迟对冲"
 	case "restore_attempt":
 		return "尝试恢复上游 Key 状态"
 	case "request_cancelled":

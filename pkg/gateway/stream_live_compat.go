@@ -141,7 +141,13 @@ func (g *Gateway) executeTranslatedCompatStream(
 			continue
 		}
 
-		resp, reader, cancel, retry, err := g.openUpstreamStream(ctx, cfg, key, translatedBody, protocol+".stream", affinityID)
+		openResult := g.openUpstreamStreamMaybeHedged(ctx, cfg, key, translatedBody, protocol+".stream", affinityID)
+		selectedDifferentKey := openResult.Key != "" && openResult.Key != key
+		if selectedDifferentKey {
+			diagnostics.noteSelectedKey(openResult.Key)
+		}
+		key = strings.TrimSpace(openResult.Key)
+		resp, reader, cancel, retry, err := openResult.Resp, openResult.Reader, openResult.Cancel, openResult.Retry, openResult.Err
 		if retry {
 			diagnostics.noteRetry("上一个上游 NVIDIA 官方 Key 请求失败，已继续重试可用 Key")
 			if diagnostics.LastRetryCause != "" {
@@ -171,15 +177,15 @@ func (g *Gateway) executeTranslatedCompatStream(
 			continue
 		}
 
-		g.refreshConversationKeyBinding(affinityID, key, !reusedPreferredKey)
+		g.refreshConversationKeyBinding(affinityID, key, !reusedPreferredKey || selectedDifferentKey)
 		applyResponseHeaders(w.Header(), diagnostics.headers())
 		translator := newLiveStreamTranslator(protocol, w, requestedModel, resp)
 		flusher, _ := w.(http.Flusher)
 		streamOpts := streamRelayOptions{
-			IdleTimeout:   time.Duration(cfg.StreamIdleTimeoutSec) * time.Second,
-			KeepAliveSec:  cfg.StreamKeepAliveSec,
-			Writer:        w,
-			Flusher:       flusher,
+			IdleTimeout:  time.Duration(cfg.StreamIdleTimeoutSec) * time.Second,
+			KeepAliveSec: cfg.StreamKeepAliveSec,
+			Writer:       w,
+			Flusher:      flusher,
 		}
 		streamErr := relayOpenAIStream(ctx, reader, translator, streamOpts)
 		_ = resp.Body.Close()
@@ -224,6 +230,7 @@ func (g *Gateway) openUpstreamStream(ctx context.Context, cfg models.SystemConfi
 	attemptBudget := sameKeyTransportRetryBudget(cfg) + 1
 	var lastErr error
 	for attempt := 0; attempt < attemptBudget; attempt++ {
+		attemptStartedAt := time.Now()
 		resp, reader, cancel, err := g.openUpstreamStreamWithPrefetch(ctx, cfg, key, body)
 		if err != nil {
 			if cancel != nil {
@@ -308,6 +315,7 @@ func (g *Gateway) openUpstreamStream(ctx context.Context, cfg models.SystemConfi
 				recordUpstreamRuntimeEventWithRaw(operation, "upstream_failed", key, false, resp.StatusCode, parsedErr, buildUpstreamHTTPRawDetail(resp.StatusCode, contentType, resp.Header.Get("Retry-After"), bodyBytes))
 				return nil, nil, nil, false, errors.New(parsedErr)
 			}
+			recordUpstreamLatencySample(key, time.Since(attemptStartedAt), cfg)
 			recordUpstreamRuntimeEventWithRaw(operation, "upstream_ok", key, true, resp.StatusCode, "已成功建立到 NVIDIA 官方接口的流式连接", buildUpstreamHTTPRawDetail(resp.StatusCode, contentType, resp.Header.Get("Retry-After"), nil))
 			return resp, reader, cancel, false, nil
 		}

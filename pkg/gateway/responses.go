@@ -226,7 +226,13 @@ func (g *Gateway) executeResponsesStream(ctx context.Context, w http.ResponseWri
 			lastErr = err.Error()
 			continue
 		}
-		resp, reader, cancel, retry, err := g.openUpstreamStream(ctx, cfg, key, translatedBody, "responses.stream", affinityID)
+		openResult := g.openUpstreamStreamMaybeHedged(ctx, cfg, key, translatedBody, "responses.stream", affinityID)
+		selectedDifferentKey := openResult.Key != "" && openResult.Key != key
+		if selectedDifferentKey {
+			diagnostics.noteSelectedKey(openResult.Key)
+		}
+		key = strings.TrimSpace(openResult.Key)
+		resp, reader, cancel, retry, err := openResult.Resp, openResult.Reader, openResult.Cancel, openResult.Retry, openResult.Err
 		if retry {
 			diagnostics.noteRetry("上一个上游 NVIDIA 官方 Key 请求失败，已继续重试可用 Key")
 			if diagnostics.LastRetryCause != "" {
@@ -249,7 +255,7 @@ func (g *Gateway) executeResponsesStream(ctx context.Context, w http.ResponseWri
 			writeResponsesStreamError(w, responseID, requestedModel, http.StatusBadGateway, err.Error())
 			return
 		}
-		g.refreshConversationKeyBinding(affinityID, key, !reusedPreferredKey)
+		g.refreshConversationKeyBinding(affinityID, key, !reusedPreferredKey || selectedDifferentKey)
 		applyResponseHeaders(w.Header(), diagnostics.headers())
 		translator := newResponsesStreamTranslator(w, responseID, requestedModel, requestMessages)
 		respFlusher, _ := w.(http.Flusher)

@@ -8,22 +8,26 @@ import (
 )
 
 const (
-	DefaultUpstreamBaseURL           = "https://integrate.api.nvidia.com/v1"
-	DefaultSchedulerStrategy         = "weighted_round_robin"
-	DefaultMaxRetries                = 5
-	DefaultMaxConcurrency            = 3
-	DefaultRequestTimeoutSecond      = 600
-	DefaultFirstByteTimeoutMs        = 90000
-	DefaultHealthProbeTimeoutSec     = 45
+	DefaultUpstreamBaseURL       = "https://integrate.api.nvidia.com/v1"
+	DefaultSchedulerStrategy     = "weighted_round_robin"
+	DefaultMaxRetries            = 5
+	DefaultMaxConcurrency        = 3
+	DefaultRequestTimeoutSecond  = 600
+	DefaultFirstByteTimeoutMs    = 90000
+	DefaultHealthProbeTimeoutSec = 45
 	// DefaultStreamIdleTimeoutSec 控制流式响应"两个 chunk 之间最大允许的静默时间"。
 	// Claude Code 跑长任务时，上游真实推理 + 工具调用思考很容易超过 90 秒，
 	// 默认调大到 600 秒，避免被网关当成"僵尸流"提前发 message_stop 让客户端误判完成。
-	DefaultStreamIdleTimeoutSec      = 600
+	DefaultStreamIdleTimeoutSec = 600
 	// DefaultStreamKeepAliveSec 控制空闲期 SSE 心跳注释帧的发送间隔；
 	// 防止中间代理 / CDN / Cloudflare 因为长时间没有响应字节而 RST 连接。
 	DefaultStreamKeepAliveSec        = 15
 	DefaultTransportRetryCount       = 2
 	DefaultTransportRetryBackoffMs   = 300
+	DefaultAffinitySoftExpirySec     = 30 * 60
+	DefaultHedgedRequestDelayMs      = 15000
+	DefaultLatencyAwareMinSamples    = 2
+	DefaultLatencyAwareEwmaAlpha     = 35
 	DefaultProxyImportMode           = "all"
 	DefaultProxyImportGroup          = "自动抓取"
 	DefaultProxyImportLimit          = 800
@@ -147,28 +151,40 @@ type MasterKey struct {
 }
 
 type SystemConfig struct {
-	UpstreamBaseURL         string `json:"upstream_base_url"`
-	SchedulerStrategy       string `json:"scheduler_strategy"`
-	MaxRetries              int    `json:"max_retries"`
-	MaxConcurrency          int    `json:"max_concurrency"`
-	RequestTimeoutSecond    int    `json:"request_timeout_second"`
-	UpstreamProxyURL        string `json:"upstream_proxy_url"`
-	UpstreamProxyID         uint   `json:"upstream_proxy_id,omitempty"`
-	EnableOpenAI            bool   `json:"enable_openai"`
-	EnableClaude            bool   `json:"enable_claude"`
-	EnableGemini            bool   `json:"enable_gemini"`
-	AnonymousAccess         bool   `json:"anonymous_access"`
-	FirstByteTimeoutMs      int    `json:"first_byte_timeout_ms"`
-	HealthProbeTimeoutSec   int    `json:"health_probe_timeout_second"`
+	UpstreamBaseURL       string `json:"upstream_base_url"`
+	SchedulerStrategy     string `json:"scheduler_strategy"`
+	MaxRetries            int    `json:"max_retries"`
+	MaxConcurrency        int    `json:"max_concurrency"`
+	RequestTimeoutSecond  int    `json:"request_timeout_second"`
+	UpstreamProxyURL      string `json:"upstream_proxy_url"`
+	UpstreamProxyID       uint   `json:"upstream_proxy_id,omitempty"`
+	EnableOpenAI          bool   `json:"enable_openai"`
+	EnableClaude          bool   `json:"enable_claude"`
+	EnableGemini          bool   `json:"enable_gemini"`
+	AnonymousAccess       bool   `json:"anonymous_access"`
+	FirstByteTimeoutMs    int    `json:"first_byte_timeout_ms"`
+	HealthProbeTimeoutSec int    `json:"health_probe_timeout_second"`
 	// StreamIdleTimeoutSec 控制流式响应中"两个 chunk 之间最大允许的静默时间"，
 	// 触发后网关会主动发送正常的 SSE 结束帧（message_stop / [DONE]），并停止重试。
 	// 设置为 0 或负数时使用 DefaultStreamIdleTimeoutSec。
-	StreamIdleTimeoutSec    int    `json:"stream_idle_timeout_second,omitempty"`
+	StreamIdleTimeoutSec int `json:"stream_idle_timeout_second,omitempty"`
 	// StreamKeepAliveSec 控制流式空闲期注入 SSE 心跳注释帧（": keep-alive\n\n"）的间隔，
 	// 防止中间代理 / CDN 因为长时间没有响应字节而 RST。0 表示禁用心跳。
-	StreamKeepAliveSec      int    `json:"stream_keep_alive_second,omitempty"`
-	TransportRetryCount     int    `json:"transport_retry_count,omitempty"`
-	TransportRetryBackoffMs int    `json:"transport_retry_backoff_ms,omitempty"`
+	StreamKeepAliveSec      int `json:"stream_keep_alive_second,omitempty"`
+	TransportRetryCount     int `json:"transport_retry_count,omitempty"`
+	TransportRetryBackoffMs int `json:"transport_retry_backoff_ms,omitempty"`
+	// AffinitySoftExpiryEnabled 允许 affinity TTL 过期后在一段软过期窗口内继续优先尝试原 key，
+	// 以避免因为硬过期切 key 打散 NVIDIA prefix cache。失败或不可用时仍会回退到正常调度。
+	AffinitySoftExpiryEnabled bool `json:"affinity_soft_expiry_enabled"`
+	AffinitySoftExpirySec     int  `json:"affinity_soft_expiry_second,omitempty"`
+	// HedgedRequestsEnabled 会在首个上游长时间未产出 meaningful SSE 时并发打开第二个 key，谁先返回用谁。
+	// 该功能会增加上游消耗，默认关闭。
+	HedgedRequestsEnabled bool `json:"hedged_requests_enabled"`
+	HedgedRequestDelayMs  int  `json:"hedged_request_delay_ms,omitempty"`
+	// LatencyAwareSelectionEnabled 对没有 affinity 命中的新请求，优先尝试近期 EWMA 首段延迟较低的 key。
+	LatencyAwareSelectionEnabled bool `json:"latency_aware_selection_enabled"`
+	LatencyAwareMinSamples       int  `json:"latency_aware_min_samples,omitempty"`
+	LatencyAwareEwmaAlpha        int  `json:"latency_aware_ewma_alpha,omitempty"`
 	// SilentFallbackOnExhaustion 控制"所有上游 Key 重试耗尽"时的行为：
 	//   true（默认）：返回 200 + 一个空 content 的合法响应，调用方不感知失败（保留旧版 UX）。
 	//   false：返回 502 + 真实失败原因，便于监控告警拿到准确信号。
@@ -179,23 +195,30 @@ type SystemConfig struct {
 
 func DefaultSystemConfig() SystemConfig {
 	return SystemConfig{
-		UpstreamBaseURL:         DefaultUpstreamBaseURL,
-		SchedulerStrategy:       DefaultSchedulerStrategy,
-		MaxRetries:              DefaultMaxRetries,
-		MaxConcurrency:          DefaultMaxConcurrency,
-		RequestTimeoutSecond:    DefaultRequestTimeoutSecond,
-		UpstreamProxyURL:        "",
-		UpstreamProxyID:         0,
-		EnableOpenAI:            true,
-		EnableClaude:            true,
-		EnableGemini:            true,
-		AnonymousAccess:         false,
-		FirstByteTimeoutMs:      DefaultFirstByteTimeoutMs,
-		HealthProbeTimeoutSec:   DefaultHealthProbeTimeoutSec,
-		StreamIdleTimeoutSec:    DefaultStreamIdleTimeoutSec,
-		StreamKeepAliveSec:      DefaultStreamKeepAliveSec,
-		TransportRetryCount:     DefaultTransportRetryCount,
-		TransportRetryBackoffMs: DefaultTransportRetryBackoffMs,
+		UpstreamBaseURL:              DefaultUpstreamBaseURL,
+		SchedulerStrategy:            DefaultSchedulerStrategy,
+		MaxRetries:                   DefaultMaxRetries,
+		MaxConcurrency:               DefaultMaxConcurrency,
+		RequestTimeoutSecond:         DefaultRequestTimeoutSecond,
+		UpstreamProxyURL:             "",
+		UpstreamProxyID:              0,
+		EnableOpenAI:                 true,
+		EnableClaude:                 true,
+		EnableGemini:                 true,
+		AnonymousAccess:              false,
+		FirstByteTimeoutMs:           DefaultFirstByteTimeoutMs,
+		HealthProbeTimeoutSec:        DefaultHealthProbeTimeoutSec,
+		StreamIdleTimeoutSec:         DefaultStreamIdleTimeoutSec,
+		StreamKeepAliveSec:           DefaultStreamKeepAliveSec,
+		TransportRetryCount:          DefaultTransportRetryCount,
+		TransportRetryBackoffMs:      DefaultTransportRetryBackoffMs,
+		AffinitySoftExpiryEnabled:    true,
+		AffinitySoftExpirySec:        DefaultAffinitySoftExpirySec,
+		HedgedRequestsEnabled:        false,
+		HedgedRequestDelayMs:         DefaultHedgedRequestDelayMs,
+		LatencyAwareSelectionEnabled: true,
+		LatencyAwareMinSamples:       DefaultLatencyAwareMinSamples,
+		LatencyAwareEwmaAlpha:        DefaultLatencyAwareEwmaAlpha,
 		// 默认开启静默回退，保留旧版 UX；运维想要观测可在 admin UI 里关闭。
 		SilentFallbackOnExhaustion: true,
 	}
@@ -319,6 +342,20 @@ func NormalizeSystemConfig(cfg SystemConfig) SystemConfig {
 	}
 	if cfg.TransportRetryBackoffMs <= 0 {
 		cfg.TransportRetryBackoffMs = defaults.TransportRetryBackoffMs
+	}
+	if cfg.AffinitySoftExpirySec <= 0 {
+		cfg.AffinitySoftExpirySec = defaults.AffinitySoftExpirySec
+	}
+	if cfg.HedgedRequestDelayMs <= 0 {
+		cfg.HedgedRequestDelayMs = defaults.HedgedRequestDelayMs
+	}
+	if cfg.LatencyAwareMinSamples <= 0 {
+		cfg.LatencyAwareMinSamples = defaults.LatencyAwareMinSamples
+	}
+	if cfg.LatencyAwareEwmaAlpha <= 0 {
+		cfg.LatencyAwareEwmaAlpha = defaults.LatencyAwareEwmaAlpha
+	} else if cfg.LatencyAwareEwmaAlpha > 100 {
+		cfg.LatencyAwareEwmaAlpha = 100
 	}
 
 	if !cfg.EnableOpenAI && !cfg.EnableClaude && !cfg.EnableGemini {

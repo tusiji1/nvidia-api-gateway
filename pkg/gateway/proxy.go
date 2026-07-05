@@ -63,21 +63,100 @@ func NewGateway(sched *scheduler.Scheduler, semanticCache *cache.SemanticCache, 
 
 func (g *Gateway) acquirePreferredKeyWithQueue(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, maxConcurrency int, allowEarlyHeaders bool, operation, affinityID string) (string, bool, error) {
 	affinityID = strings.TrimSpace(affinityID)
+	cfg := loadSystemConfig()
 	if affinityID != "" && g != nil && g.scheduler != nil {
-		if preferredKey, ok := globalConversationAffinityStore.get(affinityID); ok {
+		allowStale := cfg.AffinitySoftExpiryEnabled
+		staleWindow := time.Duration(cfg.AffinitySoftExpirySec) * time.Second
+		preferredKey, affinityState := globalConversationAffinityStore.getWithSoftExpiry(affinityID, allowStale, staleWindow)
+		if affinityState == conversationAffinityFresh || affinityState == conversationAffinityStale {
 			acquired, err := g.scheduler.TryAcquireSpecificKey(ctx, preferredKey, maxConcurrency)
 			if err != nil {
 				recordUpstreamRuntimeEvent(operation, "scheduler_error", preferredKey, false, 0, err.Error())
 				return "", false, err
 			}
 			if acquired {
-				recordUpstreamRuntimeEvent(operation, "key_selected", preferredKey, true, 0, "已复用当前可用的 NVIDIA 官方 Key")
+				detail := "已复用当前可用的 NVIDIA 官方 Key"
+				if affinityState == conversationAffinityStale {
+					detail = "已复用软过期窗口内的 NVIDIA 官方 Key，优先保持 prefix cache 命中"
+				}
+				recordUpstreamRuntimeEvent(operation, "key_selected", preferredKey, true, 0, detail)
 				return preferredKey, true, nil
 			}
 		}
 	}
+	if key, ok, err := g.acquireLatencyAwareKey(ctx, cfg, maxConcurrency, operation, nil); ok || err != nil {
+		return key, false, err
+	}
 	key, err := g.acquireKeyWithQueue(ctx, w, flusher, maxConcurrency, allowEarlyHeaders, operation)
 	return key, false, err
+}
+
+func (g *Gateway) acquireLatencyAwareKey(ctx context.Context, cfg models.SystemConfig, maxConcurrency int, operation string, exclude map[string]struct{}) (string, bool, error) {
+	if g == nil || g.scheduler == nil {
+		return "", false, nil
+	}
+	cfg = models.NormalizeSystemConfig(cfg)
+	if !cfg.LatencyAwareSelectionEnabled {
+		return "", false, nil
+	}
+	candidates, err := g.scheduler.CandidateKeys(ctx, maxConcurrency)
+	if err != nil {
+		recordUpstreamRuntimeEvent(operation, "scheduler_error", "", false, 0, err.Error())
+		return "", false, err
+	}
+	candidates = latencyAwareRankedKeys(candidates, cfg)
+	for _, key := range candidates {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, skipped := exclude[key]; skipped {
+			continue
+		}
+		acquired, err := g.scheduler.TryAcquireSpecificKey(ctx, key, maxConcurrency)
+		if err != nil {
+			recordUpstreamRuntimeEvent(operation, "scheduler_error", key, false, 0, err.Error())
+			return "", false, err
+		}
+		if acquired {
+			recordUpstreamRuntimeEvent(operation, "key_selected", key, true, 0, "已根据近期首段延迟统计优先选择 NVIDIA 官方 Key")
+			return key, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func (g *Gateway) acquireAlternateKey(ctx context.Context, cfg models.SystemConfig, maxConcurrency int, operation string, exclude map[string]struct{}) (string, error) {
+	if g == nil || g.scheduler == nil {
+		return "", nil
+	}
+	if key, ok, err := g.acquireLatencyAwareKey(ctx, cfg, maxConcurrency, operation, exclude); ok || err != nil {
+		return key, err
+	}
+	candidates, err := g.scheduler.CandidateKeys(ctx, maxConcurrency)
+	if err != nil {
+		recordUpstreamRuntimeEvent(operation, "scheduler_error", "", false, 0, err.Error())
+		return "", err
+	}
+	for _, key := range candidates {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, skipped := exclude[key]; skipped {
+			continue
+		}
+		acquired, err := g.scheduler.TryAcquireSpecificKey(ctx, key, maxConcurrency)
+		if err != nil {
+			recordUpstreamRuntimeEvent(operation, "scheduler_error", key, false, 0, err.Error())
+			return "", err
+		}
+		if acquired {
+			recordUpstreamRuntimeEvent(operation, "key_selected", key, true, 0, "已为延迟对冲请求选择备用 NVIDIA 官方 Key")
+			return key, nil
+		}
+	}
+	return "", nil
 }
 
 func (g *Gateway) refreshConversationKeyBinding(affinityID, key string, force bool) {
@@ -562,7 +641,12 @@ func (g *Gateway) executeOpenAIStream(ctx context.Context, w http.ResponseWriter
 			lastErr = err.Error()
 			continue
 		}
-		resp, reader, cancel, retry, err := g.openUpstreamStream(ctx, cfg, key, translatedBody, "chat.stream", affinityID)
+		openResult := g.openUpstreamStreamMaybeHedged(ctx, cfg, key, translatedBody, "chat.stream", affinityID)
+		if openResult.Key != "" && openResult.Key != key {
+			diagnostics.noteSelectedKey(openResult.Key)
+		}
+		key = strings.TrimSpace(openResult.Key)
+		resp, reader, cancel, retry, err := openResult.Resp, openResult.Reader, openResult.Cancel, openResult.Retry, openResult.Err
 		if retry {
 			diagnostics.noteRetry("上一个上游 NVIDIA 官方 Key 请求失败，已继续重试可用 Key")
 			if diagnostics.LastRetryCause != "" {
@@ -586,6 +670,7 @@ func (g *Gateway) executeOpenAIStream(ctx context.Context, w http.ResponseWriter
 			lastErr = err.Error()
 			continue
 		}
+		g.refreshConversationKeyBinding(affinityID, key, true)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")

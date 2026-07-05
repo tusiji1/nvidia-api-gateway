@@ -23,6 +23,13 @@ interface SystemConfig {
   streamKeepAliveSecond: number;
   transportRetryCount: number;
   transportRetryBackoffMs: number;
+  affinitySoftExpiryEnabled: boolean;
+  affinitySoftExpirySecond: number;
+  hedgedRequestsEnabled: boolean;
+  hedgedRequestDelayMs: number;
+  latencyAwareSelectionEnabled: boolean;
+  latencyAwareMinSamples: number;
+  latencyAwareEwmaAlpha: number;
   enableOpenAI: boolean;
   enableClaude: boolean;
   enableGemini: boolean;
@@ -67,6 +74,13 @@ const defaultConfig: SystemConfig = {
   streamKeepAliveSecond: 15,
   transportRetryCount: 2,
   transportRetryBackoffMs: 300,
+  affinitySoftExpiryEnabled: true,
+  affinitySoftExpirySecond: 1800,
+  hedgedRequestsEnabled: false,
+  hedgedRequestDelayMs: 15000,
+  latencyAwareSelectionEnabled: true,
+  latencyAwareMinSamples: 2,
+  latencyAwareEwmaAlpha: 35,
   enableOpenAI: true,
   enableClaude: true,
   enableGemini: true,
@@ -336,12 +350,53 @@ export default function SystemConfigPage() {
               <label className="space-y-2 block">
                 <span className="text-sm text-slate-500">流式空闲超时（秒）</span>
                 <Input type="number" min="30" value={String(config.streamIdleTimeoutSecond)} onChange={(e) => updateField("streamIdleTimeoutSecond", Number(e.target.value))} disabled={loading} />
-                <span className="block text-xs text-slate-400">上游两个 chunk 之间最大允许的静默时间；Claude Code 长任务建议 ≥600。过短会被网关当成"僵尸流"提前发 message_stop，导致客户端误判已完成而中断后续对话。</span>
+                <span className="block text-xs text-slate-400">上游两个 chunk 之间最大允许的静默时间；Claude Code 长任务建议 ≥600。过短会被网关当成&quot;僵尸流&quot;提前发 message_stop，导致客户端误判已完成而中断后续对话。</span>
               </label>
               <label className="space-y-2 block">
                 <span className="text-sm text-slate-500">流式心跳间隔（秒）</span>
                 <Input type="number" min="0" value={String(config.streamKeepAliveSecond)} onChange={(e) => updateField("streamKeepAliveSecond", Number(e.target.value))} disabled={loading} />
                 <span className="block text-xs text-slate-400">空闲时向客户端发送 SSE 注释帧防止 CDN/代理 RST；0 表示禁用，推荐 10~30。</span>
+              </label>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border border-slate-200/70 bg-white/90 shadow-sm">
+          <CardHeader>
+            <CardTitle>速度优化</CardTitle>
+            <CardDescription>这些设置主要影响 NVIDIA 首段延迟和 prefix cache 命中率。</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <Toggle label="启用 affinity 软过期" checked={config.affinitySoftExpiryEnabled} onChange={(value) => updateField("affinitySoftExpiryEnabled", value)} />
+            <label className="space-y-2 block">
+              <span className="text-sm text-slate-500">软过期窗口（秒）</span>
+              <Input type="number" min="0" value={String(config.affinitySoftExpirySecond)} onChange={(e) => updateField("affinitySoftExpirySecond", Number(e.target.value))} disabled={loading || !config.affinitySoftExpiryEnabled} />
+              <span className="block text-xs leading-6 text-slate-400">
+                affinity TTL 过期后，网关仍会在这个窗口内优先尝试原 NVIDIA key；成功后续期，失败或不可用再回退正常调度。这样可以减少硬切 key 造成的 prefix cache miss。推荐 1800 秒。
+              </span>
+            </label>
+
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm leading-7 text-amber-800">
+              延迟对冲会在主请求超过阈值还没有首段 SSE 时并发打开第二个 NVIDIA key，谁先返回用谁。它能降低 P95/P99，但可能增加上游请求量并分散 cache，建议只在上游波动明显时开启。
+            </div>
+            <Toggle label="启用流式延迟对冲" checked={config.hedgedRequestsEnabled} onChange={(value) => updateField("hedgedRequestsEnabled", value)} />
+            <label className="space-y-2 block">
+              <span className="text-sm text-slate-500">对冲启动延迟（毫秒）</span>
+              <Input type="number" min="1000" value={String(config.hedgedRequestDelayMs)} onChange={(e) => updateField("hedgedRequestDelayMs", Number(e.target.value))} disabled={loading || !config.hedgedRequestsEnabled} />
+              <span className="block text-xs leading-6 text-slate-400">推荐 10000~20000。设置过低会频繁双发请求；设置过高则只保护极慢请求。</span>
+            </label>
+
+            <Toggle label="启用延迟感知 key 选择" checked={config.latencyAwareSelectionEnabled} onChange={(value) => updateField("latencyAwareSelectionEnabled", value)} />
+            <div className="grid gap-4 md:grid-cols-2">
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">最小样本数</span>
+                <Input type="number" min="1" value={String(config.latencyAwareMinSamples)} onChange={(e) => updateField("latencyAwareMinSamples", Number(e.target.value))} disabled={loading || !config.latencyAwareSelectionEnabled} />
+                <span className="block text-xs leading-6 text-slate-400">某个 key 至少成功产出这么多次首段后，才参与 EWMA 排序；样本不足时仍走原始加权调度。推荐 2。</span>
+              </label>
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">EWMA 新样本权重（%）</span>
+                <Input type="number" min="1" max="100" value={String(config.latencyAwareEwmaAlpha)} onChange={(e) => updateField("latencyAwareEwmaAlpha", Number(e.target.value))} disabled={loading || !config.latencyAwareSelectionEnabled} />
+                <span className="block text-xs leading-6 text-slate-400">值越高越相信最近一次表现，值越低越平滑。推荐 35，避免单次抖动立刻改变排序。</span>
               </label>
             </div>
           </CardContent>
