@@ -14,7 +14,6 @@ import (
 	"nvidia-api-gateway/pkg/models"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/valyala/fasthttp/fasthttpadaptor"
 )
 
 type responsesFunctionCallItem struct {
@@ -69,11 +68,9 @@ func (g *Gateway) HandleOpenAIResponses(c *fiber.Ctx) error {
 		return c.Status(status).JSON(openAIError(errorCode, err.Error(), "rate_limit_error"))
 	}
 	if reqMeta.Stream {
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			g.executeResponsesStream(r.Context(), w, translatedBody, responseID, reqMeta.RequestedModel, reqMeta.Messages, estTokens, masterKey, affinityID)
+		return streamSSEFromFiber(c, func(ctx context.Context, w http.ResponseWriter) {
+			g.executeResponsesStream(ctx, w, translatedBody, responseID, reqMeta.RequestedModel, reqMeta.Messages, estTokens, masterKey, affinityID)
 		})
-		fasthttpadaptor.NewFastHTTPHandler(handler)(c.Context())
-		return nil
 	}
 	result := g.executeOpenAINonStream(context.Background(), translatedBody, reqMeta.RequestedModel, reqMeta.Prompt, reqMeta.Temperature, estTokens, masterKey, affinityID)
 	if result.StatusCode < 200 || result.StatusCode >= 300 {

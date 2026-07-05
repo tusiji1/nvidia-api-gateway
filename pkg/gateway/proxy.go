@@ -240,11 +240,9 @@ func (g *Gateway) HandleChatCompletions(c *fiber.Ctx) error {
 		return nil
 	}
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g.executeOpenAIStream(r.Context(), w, translatedBody, translatedReq.Model, promptStr, temperature, estTokens, masterKey, affinityID)
+	return streamSSEFromFiber(c, func(ctx context.Context, w http.ResponseWriter) {
+		g.executeOpenAIStream(ctx, w, translatedBody, translatedReq.Model, promptStr, temperature, estTokens, masterKey, affinityID)
 	})
-	fasthttpadaptor.NewFastHTTPHandler(handler)(c.Context())
-	return nil
 }
 
 func (g *Gateway) HandleOpenAIModels(c *fiber.Ctx) error {
@@ -340,14 +338,12 @@ func (g *Gateway) HandleClaudeMessages(c *fiber.Ctx) error {
 		return c.Status(status).JSON(claudeErrorResponse(err.Error()))
 	}
 	if stream {
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return streamSSEFromFiber(c, func(ctx context.Context, w http.ResponseWriter) {
 			// 走真正的流式路径：实时转发上游 SSE 事件给客户端
 			// 不再用"先非流式请求再合成流式"的方式，避免长时间无数据导致客户端超时
 			streamBody := setStreamFlag(translatedBody, true)
-			g.executeTranslatedCompatStream(r.Context(), w, streamBody, requestedModel, "claude", estTokens, masterKey, affinityID)
+			g.executeTranslatedCompatStream(ctx, w, streamBody, requestedModel, "claude", estTokens, masterKey, affinityID)
 		})
-		fasthttpadaptor.NewFastHTTPHandler(handler)(c.Context())
-		return nil
 	}
 	result := g.executeOpenAINonStream(context.Background(), translatedBody, requestedModel, promptStr, temperature, estTokens, masterKey, affinityID)
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
@@ -386,11 +382,9 @@ func (g *Gateway) HandleGeminiContent(c *fiber.Ctx) error {
 		return c.Status(status).JSON(geminiErrorResponse(err.Error()))
 	}
 	if isStream {
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			g.executeTranslatedCompatStream(r.Context(), w, translatedBody, requestedModel, "gemini", estTokens, masterKey, affinityID)
+		return streamSSEFromFiber(c, func(ctx context.Context, w http.ResponseWriter) {
+			g.executeTranslatedCompatStream(ctx, w, translatedBody, requestedModel, "gemini", estTokens, masterKey, affinityID)
 		})
-		fasthttpadaptor.NewFastHTTPHandler(handler)(c.Context())
-		return nil
 	}
 	result := g.executeOpenAINonStream(context.Background(), translatedBody, requestedModel, promptStr, temperature, estTokens, masterKey, affinityID)
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
