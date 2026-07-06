@@ -53,58 +53,70 @@ type updateAPIKeyStatusRequest struct {
 }
 
 type systemConfigResponse struct {
-	UpstreamBaseURL              string `json:"upstreamBaseURL"`
-	SchedulerStrategy            string `json:"schedulerStrategy"`
-	MaxRetries                   int    `json:"maxRetries"`
-	MaxConcurrency               int    `json:"maxConcurrency"`
-	RequestTimeoutSecond         int    `json:"requestTimeoutSecond"`
-	UpstreamProxyURL             string `json:"upstreamProxyURL"`
-	UpstreamProxyID              uint   `json:"upstreamProxyId,omitempty"`
-	GatewayBaseURL               string `json:"gatewayBaseURL"`
-	FirstByteTimeoutMs           int    `json:"firstByteTimeoutMs"`
-	HealthProbeTimeoutSec        int    `json:"healthProbeTimeoutSecond"`
-	StreamIdleTimeoutSec         int    `json:"streamIdleTimeoutSecond"`
-	StreamKeepAliveSec           int    `json:"streamKeepAliveSecond"`
-	TransportRetryCount          int    `json:"transportRetryCount"`
-	TransportRetryBackoffMs      int    `json:"transportRetryBackoffMs"`
-	AffinitySoftExpiryEnabled    bool   `json:"affinitySoftExpiryEnabled"`
-	AffinitySoftExpirySec        int    `json:"affinitySoftExpirySecond"`
-	HedgedRequestsEnabled        bool   `json:"hedgedRequestsEnabled"`
-	HedgedRequestDelayMs         int    `json:"hedgedRequestDelayMs"`
-	LatencyAwareSelectionEnabled bool   `json:"latencyAwareSelectionEnabled"`
-	LatencyAwareMinSamples       int    `json:"latencyAwareMinSamples"`
-	LatencyAwareEwmaAlpha        int    `json:"latencyAwareEwmaAlpha"`
-	EnableOpenAI                 bool   `json:"enableOpenAI"`
-	EnableClaude                 bool   `json:"enableClaude"`
-	EnableGemini                 bool   `json:"enableGemini"`
-	AnonymousAccess              bool   `json:"anonymousAccess"`
+	UpstreamBaseURL                     string `json:"upstreamBaseURL"`
+	SchedulerStrategy                   string `json:"schedulerStrategy"`
+	MaxRetries                          int    `json:"maxRetries"`
+	MaxConcurrency                      int    `json:"maxConcurrency"`
+	RequestTimeoutSecond                int    `json:"requestTimeoutSecond"`
+	UpstreamProxyURL                    string `json:"upstreamProxyURL"`
+	UpstreamProxyID                     uint   `json:"upstreamProxyId,omitempty"`
+	GatewayBaseURL                      string `json:"gatewayBaseURL"`
+	FirstByteTimeoutMs                  int    `json:"firstByteTimeoutMs"`
+	HealthProbeTimeoutSec               int    `json:"healthProbeTimeoutSecond"`
+	StreamIdleTimeoutSec                int    `json:"streamIdleTimeoutSecond"`
+	StreamKeepAliveSec                  int    `json:"streamKeepAliveSecond"`
+	TransportRetryCount                 int    `json:"transportRetryCount"`
+	TransportRetryBackoffMs             int    `json:"transportRetryBackoffMs"`
+	AffinitySoftExpiryEnabled           bool   `json:"affinitySoftExpiryEnabled"`
+	AffinitySoftExpirySec               int    `json:"affinitySoftExpirySecond"`
+	HedgedRequestsEnabled               bool   `json:"hedgedRequestsEnabled"`
+	HedgedRequestDelayMs                int    `json:"hedgedRequestDelayMs"`
+	LatencyAwareSelectionEnabled        bool   `json:"latencyAwareSelectionEnabled"`
+	LatencyAwareMinSamples              int    `json:"latencyAwareMinSamples"`
+	LatencyAwareEwmaAlpha               int    `json:"latencyAwareEwmaAlpha"`
+	LatencyAwarePoolEnabled             bool   `json:"latencyAwarePoolEnabled"`
+	LatencyAwareHotSelectionPercent     int    `json:"latencyAwareHotSelectionPercent"`
+	LatencyAwareWarmSelectionPercent    int    `json:"latencyAwareWarmSelectionPercent"`
+	LatencyAwareExploreSelectionPercent int    `json:"latencyAwareExploreSelectionPercent"`
+	LatencyAwareHotPoolPercent          int    `json:"latencyAwareHotPoolPercent"`
+	LatencyAwareWarmPoolPercent         int    `json:"latencyAwareWarmPoolPercent"`
+	EnableOpenAI                        bool   `json:"enableOpenAI"`
+	EnableClaude                        bool   `json:"enableClaude"`
+	EnableGemini                        bool   `json:"enableGemini"`
+	AnonymousAccess                     bool   `json:"anonymousAccess"`
 }
 
 type updateSystemConfigRequest struct {
-	UpstreamBaseURL              *string `json:"upstreamBaseURL"`
-	SchedulerStrategy            *string `json:"schedulerStrategy"`
-	MaxRetries                   *int    `json:"maxRetries"`
-	MaxConcurrency               *int    `json:"maxConcurrency"`
-	RequestTimeoutSecond         *int    `json:"requestTimeoutSecond"`
-	UpstreamProxyURL             *string `json:"upstreamProxyURL"`
-	UpstreamProxyID              *uint   `json:"upstreamProxyId,omitempty"`
-	FirstByteTimeoutMs           *int    `json:"firstByteTimeoutMs"`
-	HealthProbeTimeoutSec        *int    `json:"healthProbeTimeoutSecond"`
-	StreamIdleTimeoutSec         *int    `json:"streamIdleTimeoutSecond"`
-	StreamKeepAliveSec           *int    `json:"streamKeepAliveSecond"`
-	TransportRetryCount          *int    `json:"transportRetryCount"`
-	TransportRetryBackoffMs      *int    `json:"transportRetryBackoffMs"`
-	AffinitySoftExpiryEnabled    *bool   `json:"affinitySoftExpiryEnabled"`
-	AffinitySoftExpirySec        *int    `json:"affinitySoftExpirySecond"`
-	HedgedRequestsEnabled        *bool   `json:"hedgedRequestsEnabled"`
-	HedgedRequestDelayMs         *int    `json:"hedgedRequestDelayMs"`
-	LatencyAwareSelectionEnabled *bool   `json:"latencyAwareSelectionEnabled"`
-	LatencyAwareMinSamples       *int    `json:"latencyAwareMinSamples"`
-	LatencyAwareEwmaAlpha        *int    `json:"latencyAwareEwmaAlpha"`
-	EnableOpenAI                 *bool   `json:"enableOpenAI"`
-	EnableClaude                 *bool   `json:"enableClaude"`
-	EnableGemini                 *bool   `json:"enableGemini"`
-	AnonymousAccess              *bool   `json:"anonymousAccess"`
+	UpstreamBaseURL                     *string `json:"upstreamBaseURL"`
+	SchedulerStrategy                   *string `json:"schedulerStrategy"`
+	MaxRetries                          *int    `json:"maxRetries"`
+	MaxConcurrency                      *int    `json:"maxConcurrency"`
+	RequestTimeoutSecond                *int    `json:"requestTimeoutSecond"`
+	UpstreamProxyURL                    *string `json:"upstreamProxyURL"`
+	UpstreamProxyID                     *uint   `json:"upstreamProxyId,omitempty"`
+	FirstByteTimeoutMs                  *int    `json:"firstByteTimeoutMs"`
+	HealthProbeTimeoutSec               *int    `json:"healthProbeTimeoutSecond"`
+	StreamIdleTimeoutSec                *int    `json:"streamIdleTimeoutSecond"`
+	StreamKeepAliveSec                  *int    `json:"streamKeepAliveSecond"`
+	TransportRetryCount                 *int    `json:"transportRetryCount"`
+	TransportRetryBackoffMs             *int    `json:"transportRetryBackoffMs"`
+	AffinitySoftExpiryEnabled           *bool   `json:"affinitySoftExpiryEnabled"`
+	AffinitySoftExpirySec               *int    `json:"affinitySoftExpirySecond"`
+	HedgedRequestsEnabled               *bool   `json:"hedgedRequestsEnabled"`
+	HedgedRequestDelayMs                *int    `json:"hedgedRequestDelayMs"`
+	LatencyAwareSelectionEnabled        *bool   `json:"latencyAwareSelectionEnabled"`
+	LatencyAwareMinSamples              *int    `json:"latencyAwareMinSamples"`
+	LatencyAwareEwmaAlpha               *int    `json:"latencyAwareEwmaAlpha"`
+	LatencyAwarePoolEnabled             *bool   `json:"latencyAwarePoolEnabled"`
+	LatencyAwareHotSelectionPercent     *int    `json:"latencyAwareHotSelectionPercent"`
+	LatencyAwareWarmSelectionPercent    *int    `json:"latencyAwareWarmSelectionPercent"`
+	LatencyAwareExploreSelectionPercent *int    `json:"latencyAwareExploreSelectionPercent"`
+	LatencyAwareHotPoolPercent          *int    `json:"latencyAwareHotPoolPercent"`
+	LatencyAwareWarmPoolPercent         *int    `json:"latencyAwareWarmPoolPercent"`
+	EnableOpenAI                        *bool   `json:"enableOpenAI"`
+	EnableClaude                        *bool   `json:"enableClaude"`
+	EnableGemini                        *bool   `json:"enableGemini"`
+	AnonymousAccess                     *bool   `json:"anonymousAccess"`
 }
 
 func AddAPIKey(sched *scheduler.Scheduler) fiber.Handler {
@@ -521,6 +533,31 @@ func UpdateSystemConfig(sched *scheduler.Scheduler) fiber.Handler {
 			if req.LatencyAwareEwmaAlpha != nil {
 				cfg.LatencyAwareEwmaAlpha = *req.LatencyAwareEwmaAlpha
 			}
+			if req.LatencyAwarePoolEnabled != nil {
+				cfg.LatencyAwarePoolEnabled = *req.LatencyAwarePoolEnabled
+				if !*req.LatencyAwarePoolEnabled && cfg.LatencyAwareHotSelectionPercent == 0 && cfg.LatencyAwareWarmSelectionPercent == 0 && cfg.LatencyAwareExploreSelectionPercent == 0 && cfg.LatencyAwareHotPoolPercent == 0 && cfg.LatencyAwareWarmPoolPercent == 0 {
+					cfg.LatencyAwareHotSelectionPercent = models.DefaultLatencyAwareHotSelectionPercent
+					cfg.LatencyAwareWarmSelectionPercent = models.DefaultLatencyAwareWarmSelectionPercent
+					cfg.LatencyAwareExploreSelectionPercent = models.DefaultLatencyAwareExploreSelectionPercent
+					cfg.LatencyAwareHotPoolPercent = models.DefaultLatencyAwareHotPoolPercent
+					cfg.LatencyAwareWarmPoolPercent = models.DefaultLatencyAwareWarmPoolPercent
+				}
+			}
+			if req.LatencyAwareHotSelectionPercent != nil {
+				cfg.LatencyAwareHotSelectionPercent = *req.LatencyAwareHotSelectionPercent
+			}
+			if req.LatencyAwareWarmSelectionPercent != nil {
+				cfg.LatencyAwareWarmSelectionPercent = *req.LatencyAwareWarmSelectionPercent
+			}
+			if req.LatencyAwareExploreSelectionPercent != nil {
+				cfg.LatencyAwareExploreSelectionPercent = *req.LatencyAwareExploreSelectionPercent
+			}
+			if req.LatencyAwareHotPoolPercent != nil {
+				cfg.LatencyAwareHotPoolPercent = *req.LatencyAwareHotPoolPercent
+			}
+			if req.LatencyAwareWarmPoolPercent != nil {
+				cfg.LatencyAwareWarmPoolPercent = *req.LatencyAwareWarmPoolPercent
+			}
 			if req.EnableOpenAI != nil {
 				cfg.EnableOpenAI = *req.EnableOpenAI
 			}
@@ -560,31 +597,37 @@ func UpdateSystemConfig(sched *scheduler.Scheduler) fiber.Handler {
 func newSystemConfigResponse(cfg models.SystemConfig) systemConfigResponse {
 	cfg = models.NormalizeSystemConfig(cfg)
 	return systemConfigResponse{
-		UpstreamBaseURL:              cfg.UpstreamBaseURL,
-		SchedulerStrategy:            cfg.SchedulerStrategy,
-		MaxRetries:                   cfg.MaxRetries,
-		MaxConcurrency:               cfg.MaxConcurrency,
-		RequestTimeoutSecond:         cfg.RequestTimeoutSecond,
-		UpstreamProxyURL:             cfg.UpstreamProxyURL,
-		UpstreamProxyID:              cfg.UpstreamProxyID,
-		GatewayBaseURL:               gatewayBaseURL(),
-		FirstByteTimeoutMs:           cfg.FirstByteTimeoutMs,
-		HealthProbeTimeoutSec:        cfg.HealthProbeTimeoutSec,
-		StreamIdleTimeoutSec:         cfg.StreamIdleTimeoutSec,
-		StreamKeepAliveSec:           cfg.StreamKeepAliveSec,
-		TransportRetryCount:          cfg.TransportRetryCount,
-		TransportRetryBackoffMs:      cfg.TransportRetryBackoffMs,
-		AffinitySoftExpiryEnabled:    cfg.AffinitySoftExpiryEnabled,
-		AffinitySoftExpirySec:        cfg.AffinitySoftExpirySec,
-		HedgedRequestsEnabled:        cfg.HedgedRequestsEnabled,
-		HedgedRequestDelayMs:         cfg.HedgedRequestDelayMs,
-		LatencyAwareSelectionEnabled: cfg.LatencyAwareSelectionEnabled,
-		LatencyAwareMinSamples:       cfg.LatencyAwareMinSamples,
-		LatencyAwareEwmaAlpha:        cfg.LatencyAwareEwmaAlpha,
-		EnableOpenAI:                 cfg.EnableOpenAI,
-		EnableClaude:                 cfg.EnableClaude,
-		EnableGemini:                 cfg.EnableGemini,
-		AnonymousAccess:              cfg.AnonymousAccess,
+		UpstreamBaseURL:                     cfg.UpstreamBaseURL,
+		SchedulerStrategy:                   cfg.SchedulerStrategy,
+		MaxRetries:                          cfg.MaxRetries,
+		MaxConcurrency:                      cfg.MaxConcurrency,
+		RequestTimeoutSecond:                cfg.RequestTimeoutSecond,
+		UpstreamProxyURL:                    cfg.UpstreamProxyURL,
+		UpstreamProxyID:                     cfg.UpstreamProxyID,
+		GatewayBaseURL:                      gatewayBaseURL(),
+		FirstByteTimeoutMs:                  cfg.FirstByteTimeoutMs,
+		HealthProbeTimeoutSec:               cfg.HealthProbeTimeoutSec,
+		StreamIdleTimeoutSec:                cfg.StreamIdleTimeoutSec,
+		StreamKeepAliveSec:                  cfg.StreamKeepAliveSec,
+		TransportRetryCount:                 cfg.TransportRetryCount,
+		TransportRetryBackoffMs:             cfg.TransportRetryBackoffMs,
+		AffinitySoftExpiryEnabled:           cfg.AffinitySoftExpiryEnabled,
+		AffinitySoftExpirySec:               cfg.AffinitySoftExpirySec,
+		HedgedRequestsEnabled:               cfg.HedgedRequestsEnabled,
+		HedgedRequestDelayMs:                cfg.HedgedRequestDelayMs,
+		LatencyAwareSelectionEnabled:        cfg.LatencyAwareSelectionEnabled,
+		LatencyAwareMinSamples:              cfg.LatencyAwareMinSamples,
+		LatencyAwareEwmaAlpha:               cfg.LatencyAwareEwmaAlpha,
+		LatencyAwarePoolEnabled:             cfg.LatencyAwarePoolEnabled,
+		LatencyAwareHotSelectionPercent:     cfg.LatencyAwareHotSelectionPercent,
+		LatencyAwareWarmSelectionPercent:    cfg.LatencyAwareWarmSelectionPercent,
+		LatencyAwareExploreSelectionPercent: cfg.LatencyAwareExploreSelectionPercent,
+		LatencyAwareHotPoolPercent:          cfg.LatencyAwareHotPoolPercent,
+		LatencyAwareWarmPoolPercent:         cfg.LatencyAwareWarmPoolPercent,
+		EnableOpenAI:                        cfg.EnableOpenAI,
+		EnableClaude:                        cfg.EnableClaude,
+		EnableGemini:                        cfg.EnableGemini,
+		AnonymousAccess:                     cfg.AnonymousAccess,
 	}
 }
 

@@ -30,6 +30,12 @@ interface SystemConfig {
   latencyAwareSelectionEnabled: boolean;
   latencyAwareMinSamples: number;
   latencyAwareEwmaAlpha: number;
+  latencyAwarePoolEnabled: boolean;
+  latencyAwareHotSelectionPercent: number;
+  latencyAwareWarmSelectionPercent: number;
+  latencyAwareExploreSelectionPercent: number;
+  latencyAwareHotPoolPercent: number;
+  latencyAwareWarmPoolPercent: number;
   enableOpenAI: boolean;
   enableClaude: boolean;
   enableGemini: boolean;
@@ -81,6 +87,12 @@ const defaultConfig: SystemConfig = {
   latencyAwareSelectionEnabled: true,
   latencyAwareMinSamples: 2,
   latencyAwareEwmaAlpha: 35,
+  latencyAwarePoolEnabled: true,
+  latencyAwareHotSelectionPercent: 70,
+  latencyAwareWarmSelectionPercent: 20,
+  latencyAwareExploreSelectionPercent: 10,
+  latencyAwareHotPoolPercent: 30,
+  latencyAwareWarmPoolPercent: 80,
   enableOpenAI: true,
   enableClaude: true,
   enableGemini: true,
@@ -247,6 +259,9 @@ export default function SystemConfigPage() {
     }
   };
 
+  const latencyAwareControlsDisabled = loading || !config.latencyAwareSelectionEnabled;
+  const latencyAwarePoolInputsDisabled = latencyAwareControlsDisabled || !config.latencyAwarePoolEnabled;
+
   return (
     <div className="space-y-6">
       <section className="rounded-[30px] border border-slate-200/70 bg-white/90 p-8 shadow-sm">
@@ -399,6 +414,42 @@ export default function SystemConfigPage() {
                 <span className="block text-xs leading-6 text-slate-400">值越高越相信最近一次表现，值越低越平滑。推荐 35，避免单次抖动立刻改变排序。</span>
               </label>
             </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-4">
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-slate-700">高级号池策略</div>
+                <p className="text-xs leading-6 text-slate-500">默认 70/20/10；Explore 用于让未知或冷 key 持续获得样本。</p>
+              </div>
+              <div className="mt-4 space-y-4">
+                <Toggle label="启用 Hot/Warm/Explore 分层" checked={config.latencyAwarePoolEnabled} onChange={(value) => updateField("latencyAwarePoolEnabled", value)} disabled={latencyAwareControlsDisabled} />
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label className="space-y-2 block">
+                    <span className="text-sm text-slate-500">Hot 流量权重</span>
+                    <Input type="number" min="0" max="100" value={String(config.latencyAwareHotSelectionPercent)} onChange={(e) => updateField("latencyAwareHotSelectionPercent", Number(e.target.value))} disabled={latencyAwarePoolInputsDisabled} />
+                  </label>
+                  <label className="space-y-2 block">
+                    <span className="text-sm text-slate-500">Warm 流量权重</span>
+                    <Input type="number" min="0" max="100" value={String(config.latencyAwareWarmSelectionPercent)} onChange={(e) => updateField("latencyAwareWarmSelectionPercent", Number(e.target.value))} disabled={latencyAwarePoolInputsDisabled} />
+                  </label>
+                  <label className="space-y-2 block">
+                    <span className="text-sm text-slate-500">Explore 流量权重</span>
+                    <Input type="number" min="0" max="100" value={String(config.latencyAwareExploreSelectionPercent)} onChange={(e) => updateField("latencyAwareExploreSelectionPercent", Number(e.target.value))} disabled={latencyAwarePoolInputsDisabled} />
+                  </label>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="space-y-2 block">
+                    <span className="text-sm text-slate-500">Hot 池比例（%）</span>
+                    <Input type="number" min="1" max="100" value={String(config.latencyAwareHotPoolPercent)} onChange={(e) => updateField("latencyAwareHotPoolPercent", Number(e.target.value))} disabled={latencyAwarePoolInputsDisabled} />
+                    <span className="block text-xs leading-6 text-slate-400">EWMA 最快的前 N% 会进入 Hot 池。推荐 30。</span>
+                  </label>
+                  <label className="space-y-2 block">
+                    <span className="text-sm text-slate-500">Warm 池截止比例（%）</span>
+                    <Input type="number" min="1" max="100" value={String(config.latencyAwareWarmPoolPercent)} onChange={(e) => updateField("latencyAwareWarmPoolPercent", Number(e.target.value))} disabled={latencyAwarePoolInputsDisabled} />
+                    <span className="block text-xs leading-6 text-slate-400">Hot 后到该百分位进入 Warm，剩余 known key 进入 Explore。推荐 80。</span>
+                  </label>
+                </div>
+              </div>
+            </div>
           </CardContent>
         </Card>
 
@@ -493,15 +544,17 @@ function Toggle({
   label,
   checked,
   onChange,
+  disabled = false,
 }: {
   label: string;
   checked: boolean;
   onChange: (value: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
-    <label className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+    <label className={`flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 ${disabled ? "opacity-60" : ""}`}>
       <span>{label}</span>
-      <Switch checked={checked} onCheckedChange={onChange} />
+      <Switch checked={checked} onCheckedChange={(value) => { if (!disabled) onChange(value); }} className={disabled ? "cursor-not-allowed opacity-70" : undefined} />
     </label>
   );
 }

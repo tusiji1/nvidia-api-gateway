@@ -21,24 +21,31 @@ const (
 	DefaultStreamIdleTimeoutSec = 600
 	// DefaultStreamKeepAliveSec 控制空闲期 SSE 心跳注释帧的发送间隔；
 	// 防止中间代理 / CDN / Cloudflare 因为长时间没有响应字节而 RST 连接。
-	DefaultStreamKeepAliveSec        = 15
-	DefaultTransportRetryCount       = 2
-	DefaultTransportRetryBackoffMs   = 300
-	DefaultAffinitySoftExpirySec     = 30 * 60
-	DefaultHedgedRequestDelayMs      = 15000
-	DefaultLatencyAwareMinSamples    = 2
-	DefaultLatencyAwareEwmaAlpha     = 35
-	DefaultProxyImportMode           = "all"
-	DefaultProxyImportGroup          = "自动抓取"
-	DefaultProxyImportLimit          = 800
-	DefaultProxyImportConcurrency    = 96
-	DefaultProxyImportTimeoutSeconds = 4
-	DefaultProxyImportRetryCount     = 0
-	DefaultProxyImportCleanupLatency = 3000
-	ProxyStatusEnabled               = "Enabled"
-	ProxyStatusDisabled              = "Disabled"
-	ProxySourceManual                = "manual"
-	ProxySourceAuto                  = "auto"
+	DefaultStreamKeepAliveSec      = 15
+	DefaultTransportRetryCount     = 2
+	DefaultTransportRetryBackoffMs = 300
+	DefaultAffinitySoftExpirySec   = 30 * 60
+	DefaultHedgedRequestDelayMs    = 15000
+	DefaultLatencyAwareMinSamples  = 2
+	DefaultLatencyAwareEwmaAlpha   = 35
+	// Latency-aware Hot/Warm/Explore 号池策略默认值。保持与历史硬编码行为一致。
+	DefaultLatencyAwarePoolEnabled             = true
+	DefaultLatencyAwareHotSelectionPercent     = 70
+	DefaultLatencyAwareWarmSelectionPercent    = 20
+	DefaultLatencyAwareExploreSelectionPercent = 10
+	DefaultLatencyAwareHotPoolPercent          = 30
+	DefaultLatencyAwareWarmPoolPercent         = 80
+	DefaultProxyImportMode                     = "all"
+	DefaultProxyImportGroup                    = "自动抓取"
+	DefaultProxyImportLimit                    = 800
+	DefaultProxyImportConcurrency              = 96
+	DefaultProxyImportTimeoutSeconds           = 4
+	DefaultProxyImportRetryCount               = 0
+	DefaultProxyImportCleanupLatency           = 3000
+	ProxyStatusEnabled                         = "Enabled"
+	ProxyStatusDisabled                        = "Disabled"
+	ProxySourceManual                          = "manual"
+	ProxySourceAuto                            = "auto"
 )
 
 type APIKey struct {
@@ -185,6 +192,18 @@ type SystemConfig struct {
 	LatencyAwareSelectionEnabled bool `json:"latency_aware_selection_enabled"`
 	LatencyAwareMinSamples       int  `json:"latency_aware_min_samples,omitempty"`
 	LatencyAwareEwmaAlpha        int  `json:"latency_aware_ewma_alpha,omitempty"`
+	// LatencyAwarePoolEnabled 在 latency-aware 之上启用 Hot/Warm/Explore 号池分层。
+	// 关闭时回到纯 EWMA 排序（latencyAwareRankedKeys），而不是 fallback scheduler。
+	LatencyAwarePoolEnabled bool `json:"latency_aware_pool_enabled"`
+	// LatencyAwareHotSelectionPercent / WarmSelectionPercent / ExploreSelectionPercent
+	// 控制选择三层池的流量权重；默认 70/20/10。
+	LatencyAwareHotSelectionPercent     int `json:"latency_aware_hot_selection_percent,omitempty"`
+	LatencyAwareWarmSelectionPercent    int `json:"latency_aware_warm_selection_percent,omitempty"`
+	LatencyAwareExploreSelectionPercent int `json:"latency_aware_explore_selection_percent,omitempty"`
+	// LatencyAwareHotPoolPercent / WarmPoolPercent 控制 known keys 切分点（百分比，1..100）。
+	// Hot pool = 前 HotPoolPercent；Warm pool = 到 WarmPoolPercent；Explore pool = unknown + cold known。
+	LatencyAwareHotPoolPercent  int `json:"latency_aware_hot_pool_percent,omitempty"`
+	LatencyAwareWarmPoolPercent int `json:"latency_aware_warm_pool_percent,omitempty"`
 	// SilentFallbackOnExhaustion 控制"所有上游 Key 重试耗尽"时的行为：
 	//   true（默认）：返回 200 + 一个空 content 的合法响应，调用方不感知失败（保留旧版 UX）。
 	//   false：返回 502 + 真实失败原因，便于监控告警拿到准确信号。
@@ -195,30 +214,36 @@ type SystemConfig struct {
 
 func DefaultSystemConfig() SystemConfig {
 	return SystemConfig{
-		UpstreamBaseURL:              DefaultUpstreamBaseURL,
-		SchedulerStrategy:            DefaultSchedulerStrategy,
-		MaxRetries:                   DefaultMaxRetries,
-		MaxConcurrency:               DefaultMaxConcurrency,
-		RequestTimeoutSecond:         DefaultRequestTimeoutSecond,
-		UpstreamProxyURL:             "",
-		UpstreamProxyID:              0,
-		EnableOpenAI:                 true,
-		EnableClaude:                 true,
-		EnableGemini:                 true,
-		AnonymousAccess:              false,
-		FirstByteTimeoutMs:           DefaultFirstByteTimeoutMs,
-		HealthProbeTimeoutSec:        DefaultHealthProbeTimeoutSec,
-		StreamIdleTimeoutSec:         DefaultStreamIdleTimeoutSec,
-		StreamKeepAliveSec:           DefaultStreamKeepAliveSec,
-		TransportRetryCount:          DefaultTransportRetryCount,
-		TransportRetryBackoffMs:      DefaultTransportRetryBackoffMs,
-		AffinitySoftExpiryEnabled:    true,
-		AffinitySoftExpirySec:        DefaultAffinitySoftExpirySec,
-		HedgedRequestsEnabled:        false,
-		HedgedRequestDelayMs:         DefaultHedgedRequestDelayMs,
-		LatencyAwareSelectionEnabled: true,
-		LatencyAwareMinSamples:       DefaultLatencyAwareMinSamples,
-		LatencyAwareEwmaAlpha:        DefaultLatencyAwareEwmaAlpha,
+		UpstreamBaseURL:                     DefaultUpstreamBaseURL,
+		SchedulerStrategy:                   DefaultSchedulerStrategy,
+		MaxRetries:                          DefaultMaxRetries,
+		MaxConcurrency:                      DefaultMaxConcurrency,
+		RequestTimeoutSecond:                DefaultRequestTimeoutSecond,
+		UpstreamProxyURL:                    "",
+		UpstreamProxyID:                     0,
+		EnableOpenAI:                        true,
+		EnableClaude:                        true,
+		EnableGemini:                        true,
+		AnonymousAccess:                     false,
+		FirstByteTimeoutMs:                  DefaultFirstByteTimeoutMs,
+		HealthProbeTimeoutSec:               DefaultHealthProbeTimeoutSec,
+		StreamIdleTimeoutSec:                DefaultStreamIdleTimeoutSec,
+		StreamKeepAliveSec:                  DefaultStreamKeepAliveSec,
+		TransportRetryCount:                 DefaultTransportRetryCount,
+		TransportRetryBackoffMs:             DefaultTransportRetryBackoffMs,
+		AffinitySoftExpiryEnabled:           true,
+		AffinitySoftExpirySec:               DefaultAffinitySoftExpirySec,
+		HedgedRequestsEnabled:               false,
+		HedgedRequestDelayMs:                DefaultHedgedRequestDelayMs,
+		LatencyAwareSelectionEnabled:        true,
+		LatencyAwareMinSamples:              DefaultLatencyAwareMinSamples,
+		LatencyAwareEwmaAlpha:               DefaultLatencyAwareEwmaAlpha,
+		LatencyAwarePoolEnabled:             DefaultLatencyAwarePoolEnabled,
+		LatencyAwareHotSelectionPercent:     DefaultLatencyAwareHotSelectionPercent,
+		LatencyAwareWarmSelectionPercent:    DefaultLatencyAwareWarmSelectionPercent,
+		LatencyAwareExploreSelectionPercent: DefaultLatencyAwareExploreSelectionPercent,
+		LatencyAwareHotPoolPercent:          DefaultLatencyAwareHotPoolPercent,
+		LatencyAwareWarmPoolPercent:         DefaultLatencyAwareWarmPoolPercent,
 		// 默认开启静默回退，保留旧版 UX；运维想要观测可在 admin UI 里关闭。
 		SilentFallbackOnExhaustion: true,
 	}
@@ -356,6 +381,70 @@ func NormalizeSystemConfig(cfg SystemConfig) SystemConfig {
 		cfg.LatencyAwareEwmaAlpha = defaults.LatencyAwareEwmaAlpha
 	} else if cfg.LatencyAwareEwmaAlpha > 100 {
 		cfg.LatencyAwareEwmaAlpha = 100
+	}
+
+	// Latency-aware Hot/Warm/Explore 号池策略规范化。
+	// 选择权重：单个 <0 归零；允许某个池权重为 0；总和 <=0 时回默认 70/20/10。
+	if cfg.LatencyAwareHotSelectionPercent < 0 {
+		cfg.LatencyAwareHotSelectionPercent = 0
+	}
+	if cfg.LatencyAwareWarmSelectionPercent < 0 {
+		cfg.LatencyAwareWarmSelectionPercent = 0
+	}
+	if cfg.LatencyAwareExploreSelectionPercent < 0 {
+		cfg.LatencyAwareExploreSelectionPercent = 0
+	}
+	selectionTotal := cfg.LatencyAwareHotSelectionPercent + cfg.LatencyAwareWarmSelectionPercent + cfg.LatencyAwareExploreSelectionPercent
+	// 旧配置升级兼容：latency-aware 总开关开启，且新增权重/池字段全为零值时，
+	// 视为旧存储缺字段：默认启用池策略，并补回默认权重/池比例。
+	legacyZero := cfg.LatencyAwareSelectionEnabled &&
+		cfg.LatencyAwareHotSelectionPercent == 0 &&
+		cfg.LatencyAwareWarmSelectionPercent == 0 &&
+		cfg.LatencyAwareExploreSelectionPercent == 0 &&
+		cfg.LatencyAwareHotPoolPercent == 0 &&
+		cfg.LatencyAwareWarmPoolPercent == 0
+	if legacyZero {
+		cfg.LatencyAwarePoolEnabled = defaults.LatencyAwarePoolEnabled
+		cfg.LatencyAwareHotSelectionPercent = defaults.LatencyAwareHotSelectionPercent
+		cfg.LatencyAwareWarmSelectionPercent = defaults.LatencyAwareWarmSelectionPercent
+		cfg.LatencyAwareExploreSelectionPercent = defaults.LatencyAwareExploreSelectionPercent
+		cfg.LatencyAwareHotPoolPercent = defaults.LatencyAwareHotPoolPercent
+		cfg.LatencyAwareWarmPoolPercent = defaults.LatencyAwareWarmPoolPercent
+		selectionTotal = cfg.LatencyAwareHotSelectionPercent + cfg.LatencyAwareWarmSelectionPercent + cfg.LatencyAwareExploreSelectionPercent
+	}
+	if selectionTotal <= 0 {
+		cfg.LatencyAwareHotSelectionPercent = defaults.LatencyAwareHotSelectionPercent
+		cfg.LatencyAwareWarmSelectionPercent = defaults.LatencyAwareWarmSelectionPercent
+		cfg.LatencyAwareExploreSelectionPercent = defaults.LatencyAwareExploreSelectionPercent
+	}
+	// Pool percent：先 clamp 到 1..100，再做 WarmPoolPercent > HotPoolPercent 的边界。
+	if cfg.LatencyAwareHotPoolPercent <= 0 {
+		cfg.LatencyAwareHotPoolPercent = defaults.LatencyAwareHotPoolPercent
+	}
+	if cfg.LatencyAwareWarmPoolPercent <= 0 {
+		cfg.LatencyAwareWarmPoolPercent = defaults.LatencyAwareWarmPoolPercent
+	}
+	if cfg.LatencyAwareHotPoolPercent > 100 {
+		cfg.LatencyAwareHotPoolPercent = 100
+	}
+	if cfg.LatencyAwareWarmPoolPercent > 100 {
+		cfg.LatencyAwareWarmPoolPercent = 100
+	}
+	if cfg.LatencyAwareHotPoolPercent < 1 {
+		cfg.LatencyAwareHotPoolPercent = 1
+	}
+	if cfg.LatencyAwareWarmPoolPercent < 1 {
+		cfg.LatencyAwareWarmPoolPercent = 1
+	}
+	if cfg.LatencyAwareWarmPoolPercent <= cfg.LatencyAwareHotPoolPercent {
+		if cfg.LatencyAwareHotPoolPercent >= 100 {
+			cfg.LatencyAwareWarmPoolPercent = 100
+		} else {
+			cfg.LatencyAwareWarmPoolPercent = cfg.LatencyAwareHotPoolPercent + 1
+			if cfg.LatencyAwareWarmPoolPercent > 100 {
+				cfg.LatencyAwareWarmPoolPercent = 100
+			}
+		}
 	}
 
 	if !cfg.EnableOpenAI && !cfg.EnableClaude && !cfg.EnableGemini {

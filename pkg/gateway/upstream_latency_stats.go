@@ -24,7 +24,7 @@ type upstreamLatencyStore struct {
 var systemUpstreamLatencyStore = &upstreamLatencyStore{items: map[string]upstreamLatencyRecord{}}
 
 // latencyAwarePoolCounter 用于 Hot/Warm/Explore 轮转节奏控制。
-// 每 10 次 latency-aware 选择：1-7 Hot, 8-9 Warm, 0 Explore。
+// 具体节奏由 SystemConfig 里的 Hot/Warm/Explore 权重决定。
 var latencyAwarePoolCounter atomic.Int64
 
 func recordUpstreamLatencySample(key string, elapsed time.Duration, cfg models.SystemConfig) {
@@ -121,25 +121,30 @@ func resetUpstreamLatencySamplesForTest() {
 //   - unknown：样本不足或无 EWMA 的 key，保持候选原始顺序。
 //   - 如果没有 known key，返回 nil，让调用方回退原始 weighted round robin。
 //
-// known 进一步分层：
-//   - Hot pool：EWMA 最快的前 30%，至少 1 把。
-//   - Warm pool：接下来的 key，直到 known 的前 80%。
-//   - Cold known：known 剩余 20%。
+// known 进一步分层（切分点由 cfg.LatencyAwareHotPoolPercent / WarmPoolPercent 控制）：
+//   - Hot pool：EWMA 最快的前 HotPoolPercent%，至少 1 把。
+//   - Warm pool：接下来的 key，直到 known 的 WarmPoolPercent%。
+//   - Cold known：known 剩余部分。
 //   - Explore pool：unknown + Cold known。
 //
-// 选择节奏（基于 atomic counter，每 10 次一轮）：
-//   - counter%10 为 1-7：优先 Hot pool
-//   - counter%10 为 8-9：优先 Warm pool
-//   - counter%10 为 0：优先 Explore pool
+// 选择节奏（基于 atomic counter，按权重总和求模）：
+//   - phase < hotWeight：优先 Hot pool
+//   - phase < hotWeight+warmWeight：优先 Warm pool
+//   - 否则：优先 Explore pool
 //
 // 目标池为空时按 Hot -> Warm -> Explore fallback。
 // 池内使用 counter 对池长度取模做轻量轮转。
 // 返回列表：优先池在前，随后补齐其他池，不重复 key。
+//
+// 如果 cfg.LatencyAwarePoolEnabled 为 false，回到纯 EWMA 排序（latencyAwareRankedKeys）。
 func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	if len(keys) == 0 {
 		return nil
 	}
 	cfg = models.NormalizeSystemConfig(cfg)
+	if !cfg.LatencyAwarePoolEnabled {
+		return latencyAwareRankedKeys(keys, cfg)
+	}
 	minSamples := cfg.LatencyAwareMinSamples
 	if minSamples <= 0 {
 		minSamples = models.DefaultLatencyAwareMinSamples
@@ -178,13 +183,24 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 		return known[i].ewma < known[j].ewma
 	})
 
-	// 分层：Hot 30%（至少1），Warm 到 80%，Cold 剩余 20%
+	// 分层：Hot 前 hotPoolPercent%（至少 1），Warm 到 warmPoolPercent%。
 	knownLen := len(known)
-	hotEnd := (knownLen + 2) / 3 // 向上取整 ≈ 33%，保证至少 1
+	hotPoolPercent := cfg.LatencyAwareHotPoolPercent
+	if hotPoolPercent <= 0 {
+		hotPoolPercent = models.DefaultLatencyAwareHotPoolPercent
+	}
+	warmPoolPercent := cfg.LatencyAwareWarmPoolPercent
+	if warmPoolPercent <= 0 {
+		warmPoolPercent = models.DefaultLatencyAwareWarmPoolPercent
+	}
+	hotEnd := (knownLen*hotPoolPercent + 99) / 100 // 向上取整，保证至少 1
 	if hotEnd < 1 {
 		hotEnd = 1
 	}
-	warmEnd := knownLen * 4 / 5 // 80%
+	if hotEnd > knownLen {
+		hotEnd = knownLen
+	}
+	warmEnd := knownLen * warmPoolPercent / 100 // 80%
 	if warmEnd <= hotEnd {
 		warmEnd = hotEnd + 1
 	}
@@ -201,17 +217,43 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	explore = append(explore, unknown...)
 	explore = append(explore, coldKnown...)
 
-	// 选择优先池
+	// 选择优先池：按 cfg.LatencyAwareHotSelectionPercent / Warm / Explore 权重求模。
+	hotWeight := cfg.LatencyAwareHotSelectionPercent
+	warmWeight := cfg.LatencyAwareWarmSelectionPercent
+	exploreWeight := cfg.LatencyAwareExploreSelectionPercent
+	if hotWeight < 0 {
+		hotWeight = 0
+	}
+	if warmWeight < 0 {
+		warmWeight = 0
+	}
+	if exploreWeight < 0 {
+		exploreWeight = 0
+	}
+	total := int64(hotWeight + warmWeight + exploreWeight)
+	if total <= 0 {
+		hotWeight = models.DefaultLatencyAwareHotSelectionPercent
+		warmWeight = models.DefaultLatencyAwareWarmSelectionPercent
+		exploreWeight = models.DefaultLatencyAwareExploreSelectionPercent
+		total = int64(hotWeight + warmWeight + exploreWeight)
+	}
+	if divisor := gcdPositiveInts(hotWeight, warmWeight, exploreWeight); divisor > 1 {
+		hotWeight /= divisor
+		warmWeight /= divisor
+		exploreWeight /= divisor
+		total = int64(hotWeight + warmWeight + exploreWeight)
+	}
+
 	n := latencyAwarePoolCounter.Add(1)
-	phase := n % 10 // 1-7: hot, 8-9: warm, 0: explore
+	phase := (n - 1) % total
 
 	var primary, secondary, tertiary []keyedEWMA
 	switch {
-	case phase >= 1 && phase <= 7:
+	case phase < int64(hotWeight) && hotWeight > 0:
 		primary, secondary, tertiary = hot, warm, explore
-	case phase >= 8 && phase <= 9:
+	case phase < int64(hotWeight+warmWeight) && warmWeight > 0:
 		primary, secondary, tertiary = warm, hot, explore
-	default: // phase == 0
+	default:
 		primary, secondary, tertiary = explore, hot, warm
 	}
 
@@ -253,4 +295,38 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	}
 
 	return result
+}
+
+func gcdPositiveInts(values ...int) int {
+	gcd := 0
+	for _, value := range values {
+		if value <= 0 {
+			continue
+		}
+		if gcd == 0 {
+			gcd = value
+			continue
+		}
+		gcd = gcdInt(gcd, value)
+	}
+	if gcd == 0 {
+		return 1
+	}
+	return gcd
+}
+
+func gcdInt(a, b int) int {
+	if a < 0 {
+		a = -a
+	}
+	if b < 0 {
+		b = -b
+	}
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a == 0 {
+		return 1
+	}
+	return a
 }
