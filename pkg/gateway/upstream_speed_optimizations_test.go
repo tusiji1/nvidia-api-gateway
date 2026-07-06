@@ -173,3 +173,159 @@ func TestOpenUpstreamStreamMaybeHedgedUsesFasterAlternateKey(t *testing.T) {
 		t.Fatalf("expected one hit per attempted key, slow=%d fast=%d", slowHits, fastHits)
 	}
 }
+
+func TestResolveConversationAffinityIDNoMasterKeyFallback(t *testing.T) {
+	masterKey := &models.MasterKey{ID: 42}
+	// 无 header、无 previous_response_id、无 user、无 body → 应返回空字符串，不再返回 mk:42
+	result := resolveConversationAffinityID("", nil, masterKey)
+	if result != "" {
+		t.Fatalf("expected empty string for no-header no-body request, got %q", result)
+	}
+}
+
+func TestResolveConversationAffinityIDDifferentBodyDifferentAffinity(t *testing.T) {
+	masterKey := &models.MasterKey{ID: 42}
+	bodyA := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}`)
+	bodyB := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"different"}]}`)
+	a := resolveConversationAffinityID("", bodyA, masterKey)
+	b := resolveConversationAffinityID("", bodyB, masterKey)
+	if a == "" || b == "" {
+		t.Fatalf("expected non-empty affinity for non-empty bodies, a=%q b=%q", a, b)
+	}
+	if a == b {
+		t.Fatalf("expected different affinity for different bodies, both got %q", a)
+	}
+	if !strings.HasPrefix(a, "body:") || !strings.HasPrefix(b, "body:") {
+		t.Fatalf("expected body: prefix, got a=%q b=%q", a, b)
+	}
+}
+
+func TestResolveConversationAffinityIDPreviousResponseIDStillWorks(t *testing.T) {
+	masterKey := &models.MasterKey{ID: 42}
+	body := []byte(`{"previous_response_id":"resp_abc123","input":"continue"}`)
+	result := resolveConversationAffinityID("", body, masterKey)
+	if result != "resp:resp_abc123" {
+		t.Fatalf("expected resp:resp_abc123, got %q", result)
+	}
+}
+
+func TestResolveConversationAffinityIDHeaderStillTakesPriority(t *testing.T) {
+	masterKey := &models.MasterKey{ID: 42}
+	body := []byte(`{"previous_response_id":"resp_abc123"}`)
+	result := resolveConversationAffinityID("my-conversation", body, masterKey)
+	if result != "cid:my-conversation" {
+		t.Fatalf("expected cid:my-conversation, got %q", result)
+	}
+}
+
+func TestLatencyAwarePooledKeysHotWarmExploreRhythm(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	// Record samples: fast EWMA lowest, medium mid, slow highest; unknown has no samples.
+	for i := 0; i < 5; i++ {
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+	}
+
+	candidates := []string{"fast", "medium", "slow", "unknown"}
+
+	// With 3 known keys: hot=top 1 (fast), warm=next 1 (medium), cold=bottom 1 (slow).
+	// Explore pool = unknown + cold(slow).
+
+	// Phase 1-7: Hot priority → fast should be first
+	for i := 1; i <= 7; i++ {
+		result := latencyAwarePooledKeys(candidates, cfg)
+		if len(result) == 0 {
+			t.Fatalf("iteration %d: expected non-empty result", i)
+		}
+		assertNoDuplicateLatencyAwareKeys(t, result, len(candidates))
+		if result[0] != "fast" {
+			t.Fatalf("iteration %d (hot phase): expected fast first, got %v", i, result)
+		}
+	}
+
+	// Phase 8-9: Warm priority → medium should be first
+	for i := 8; i <= 9; i++ {
+		result := latencyAwarePooledKeys(candidates, cfg)
+		if len(result) == 0 {
+			t.Fatalf("iteration %d: expected non-empty result", i)
+		}
+		assertNoDuplicateLatencyAwareKeys(t, result, len(candidates))
+		if result[0] != "medium" {
+			t.Fatalf("iteration %d (warm phase): expected medium first, got %v", i, result)
+		}
+	}
+
+	// Phase 10 (counter=10, 10%10=0): Explore priority → unknown should be first
+	result := latencyAwarePooledKeys(candidates, cfg)
+	if len(result) == 0 {
+		t.Fatal("iteration 10: expected non-empty result")
+	}
+	assertNoDuplicateLatencyAwareKeys(t, result, len(candidates))
+	if result[0] != "unknown" {
+		t.Fatalf("iteration 10 (explore phase): expected unknown first, got %v", result)
+	}
+}
+
+func assertNoDuplicateLatencyAwareKeys(t *testing.T, keys []string, expectedLen int) {
+	t.Helper()
+	if len(keys) != expectedLen {
+		t.Fatalf("expected %d keys, got %d: %v", expectedLen, len(keys), keys)
+	}
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if _, ok := seen[key]; ok {
+			t.Fatalf("expected no duplicate keys, got %v", keys)
+		}
+		seen[key] = struct{}{}
+	}
+}
+
+func TestLatencyAwarePooledKeysReturnsNilWhenNoKnownKeys(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	// No samples recorded → all keys are unknown → should return nil
+	result := latencyAwarePooledKeys([]string{"a", "b", "c"}, cfg)
+	if result != nil {
+		t.Fatalf("expected nil when no known keys, got %v", result)
+	}
+}
+
+func TestLatencyAwarePooledKeysSingleKnownKey(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	recordUpstreamLatencySample("only", 100*time.Millisecond, cfg)
+	recordUpstreamLatencySample("only", 150*time.Millisecond, cfg)
+
+	result := latencyAwarePooledKeys([]string{"only", "unknown"}, cfg)
+	if len(result) == 0 {
+		t.Fatal("expected non-empty result with 1 known key")
+	}
+	// The known key should always appear in the result
+	found := false
+	for _, k := range result {
+		if k == "only" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 'only' in result, got %v", result)
+	}
+}
+
+func TestLatencyAwarePooledKeysEmptyCandidates(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	result := latencyAwarePooledKeys(nil, cfg)
+	if result != nil {
+		t.Fatalf("expected nil for empty candidates, got %v", result)
+	}
+}

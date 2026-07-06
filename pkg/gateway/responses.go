@@ -89,6 +89,9 @@ func (g *Gateway) HandleOpenAIResponses(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadGateway).JSON(openAIError("upstream_parse_error", "Failed to restore responses conversation", "api_error"))
 	}
 	responsesStore.put(responseID, payload, appendConversationHistory(reqMeta.Messages, assistantMessage))
+	// executeOpenAINonStream 成功路径已经把 affinityID 绑定到实际成功的上游 key；
+	// 这里把新 response_id 继承到同一把 key，保证下一轮 previous_response_id 连续命中。
+	g.bindResponseIDToConversationKey(responseID, affinityID)
 	c.Set("Content-Type", "application/json")
 	return c.Status(fiber.StatusOK).Send(payload)
 }
@@ -280,6 +283,7 @@ func (g *Gateway) executeResponsesStream(ctx context.Context, w http.ResponseWri
 			_ = translator.Error(streamErr.Error())
 			return
 		}
+		g.bindResponseIDToKey(responseID, key)
 		if err := g.usageTracker.Record(ctx, masterKey, estTokens); err == nil {
 			incrementQuota(masterKey, estTokens)
 		}
