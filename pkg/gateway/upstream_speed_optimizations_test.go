@@ -93,6 +93,51 @@ func TestNormalizeSystemConfigSpeedOptimizationDefaults(t *testing.T) {
 	if cfg.LatencyAwareEwmaAlpha != models.DefaultLatencyAwareEwmaAlpha {
 		t.Fatalf("unexpected ewma alpha default: %d", cfg.LatencyAwareEwmaAlpha)
 	}
+	if !cfg.LatencyAwarePoolEnabled {
+		t.Fatal("expected latency-aware pool enabled by default")
+	}
+	if cfg.LatencyAwareHotSelectionPercent != models.DefaultLatencyAwareHotSelectionPercent || cfg.LatencyAwareWarmSelectionPercent != models.DefaultLatencyAwareWarmSelectionPercent || cfg.LatencyAwareExploreSelectionPercent != models.DefaultLatencyAwareExploreSelectionPercent {
+		t.Fatalf("unexpected pool selection defaults: hot=%d warm=%d explore=%d", cfg.LatencyAwareHotSelectionPercent, cfg.LatencyAwareWarmSelectionPercent, cfg.LatencyAwareExploreSelectionPercent)
+	}
+	if cfg.LatencyAwareHotPoolPercent != models.DefaultLatencyAwareHotPoolPercent || cfg.LatencyAwareWarmPoolPercent != models.DefaultLatencyAwareWarmPoolPercent {
+		t.Fatalf("unexpected pool split defaults: hot=%d warm=%d", cfg.LatencyAwareHotPoolPercent, cfg.LatencyAwareWarmPoolPercent)
+	}
+}
+
+func TestNormalizeSystemConfigLatencyAwarePoolBounds(t *testing.T) {
+	legacy := models.NormalizeSystemConfig(models.SystemConfig{LatencyAwareSelectionEnabled: true})
+	if !legacy.LatencyAwarePoolEnabled {
+		t.Fatal("expected old zero-value latency-aware config to enable pool defaults")
+	}
+	if legacy.LatencyAwareHotSelectionPercent != models.DefaultLatencyAwareHotSelectionPercent || legacy.LatencyAwareWarmSelectionPercent != models.DefaultLatencyAwareWarmSelectionPercent || legacy.LatencyAwareExploreSelectionPercent != models.DefaultLatencyAwareExploreSelectionPercent {
+		t.Fatalf("unexpected legacy selection defaults: hot=%d warm=%d explore=%d", legacy.LatencyAwareHotSelectionPercent, legacy.LatencyAwareWarmSelectionPercent, legacy.LatencyAwareExploreSelectionPercent)
+	}
+	if legacy.LatencyAwareHotPoolPercent != models.DefaultLatencyAwareHotPoolPercent || legacy.LatencyAwareWarmPoolPercent != models.DefaultLatencyAwareWarmPoolPercent {
+		t.Fatalf("unexpected legacy pool defaults: hot=%d warm=%d", legacy.LatencyAwareHotPoolPercent, legacy.LatencyAwareWarmPoolPercent)
+	}
+
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareHotSelectionPercent = -5
+	cfg.LatencyAwareWarmSelectionPercent = 0
+	cfg.LatencyAwareExploreSelectionPercent = 0
+	cfg.LatencyAwareHotPoolPercent = 120
+	cfg.LatencyAwareWarmPoolPercent = 20
+	normalized := models.NormalizeSystemConfig(cfg)
+	if normalized.LatencyAwareHotSelectionPercent != models.DefaultLatencyAwareHotSelectionPercent || normalized.LatencyAwareWarmSelectionPercent != models.DefaultLatencyAwareWarmSelectionPercent || normalized.LatencyAwareExploreSelectionPercent != models.DefaultLatencyAwareExploreSelectionPercent {
+		t.Fatalf("expected invalid selection weights to reset to defaults, got hot=%d warm=%d explore=%d", normalized.LatencyAwareHotSelectionPercent, normalized.LatencyAwareWarmSelectionPercent, normalized.LatencyAwareExploreSelectionPercent)
+	}
+	if normalized.LatencyAwareHotPoolPercent != 100 || normalized.LatencyAwareWarmPoolPercent != 100 {
+		t.Fatalf("expected pool percentages clamped to 100/100, got hot=%d warm=%d", normalized.LatencyAwareHotPoolPercent, normalized.LatencyAwareWarmPoolPercent)
+	}
+
+	zeroWeight := models.DefaultSystemConfig()
+	zeroWeight.LatencyAwareHotSelectionPercent = 0
+	zeroWeight.LatencyAwareWarmSelectionPercent = 1
+	zeroWeight.LatencyAwareExploreSelectionPercent = 0
+	zeroWeight = models.NormalizeSystemConfig(zeroWeight)
+	if zeroWeight.LatencyAwareHotSelectionPercent != 0 || zeroWeight.LatencyAwareWarmSelectionPercent != 1 || zeroWeight.LatencyAwareExploreSelectionPercent != 0 {
+		t.Fatalf("expected explicit zero weights to be preserved when total is positive, got hot=%d warm=%d explore=%d", zeroWeight.LatencyAwareHotSelectionPercent, zeroWeight.LatencyAwareWarmSelectionPercent, zeroWeight.LatencyAwareExploreSelectionPercent)
+	}
 }
 
 func TestOpenUpstreamStreamMaybeHedgedUsesFasterAlternateKey(t *testing.T) {
@@ -267,6 +312,58 @@ func TestLatencyAwarePooledKeysHotWarmExploreRhythm(t *testing.T) {
 	assertNoDuplicateLatencyAwareKeys(t, result, len(candidates))
 	if result[0] != "unknown" {
 		t.Fatalf("iteration 10 (explore phase): expected unknown first, got %v", result)
+	}
+}
+
+func TestLatencyAwarePooledKeysCustomHotWarmExploreWeights(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+	cfg.LatencyAwareHotSelectionPercent = 1
+	cfg.LatencyAwareWarmSelectionPercent = 1
+	cfg.LatencyAwareExploreSelectionPercent = 1
+
+	for i := 0; i < 3; i++ {
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+	}
+
+	candidates := []string{"fast", "medium", "slow"}
+	expectedFirst := []string{"fast", "medium", "slow"}
+	for i, expected := range expectedFirst {
+		result := latencyAwarePooledKeys(candidates, cfg)
+		if len(result) == 0 {
+			t.Fatalf("iteration %d: expected non-empty result", i+1)
+		}
+		assertNoDuplicateLatencyAwareKeys(t, result, len(candidates))
+		if result[0] != expected {
+			t.Fatalf("iteration %d: expected %s first, got %v", i+1, expected, result)
+		}
+	}
+}
+
+func TestLatencyAwarePooledKeysDisabledPoolUsesRankedKeys(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+	cfg.LatencyAwarePoolEnabled = false
+
+	for i := 0; i < 3; i++ {
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+	}
+
+	result := latencyAwarePooledKeys([]string{"slow", "unknown", "fast", "medium"}, cfg)
+	want := []string{"fast", "medium", "slow"}
+	if len(result) != len(want) {
+		t.Fatalf("expected %d ranked keys, got %d: %v", len(want), len(result), result)
+	}
+	for i := range want {
+		if result[i] != want[i] {
+			t.Fatalf("expected ranked keys %v, got %v", want, result)
+		}
 	}
 }
 
