@@ -2,7 +2,12 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,18 +29,28 @@ type upstreamRuntimeSummary struct {
 }
 
 type upstreamRuntimeEvent struct {
-	At              time.Time `json:"at"`
-	Operation       string    `json:"operation"`
-	OperationLabel  string    `json:"operationLabel,omitempty"`
-	Stage           string    `json:"stage"`
-	StageLabel      string    `json:"stageLabel,omitempty"`
-	SourceType      string    `json:"sourceType,omitempty"`
-	SourceLabel     string    `json:"sourceLabel,omitempty"`
-	UpstreamKeyName string    `json:"upstreamKeyName,omitempty"`
-	Success         bool      `json:"success"`
-	HTTPStatus      int       `json:"httpStatus,omitempty"`
-	Detail          string    `json:"detail,omitempty"`
-	RawDetail       string    `json:"rawDetail,omitempty"`
+	At                      time.Time `json:"at"`
+	Operation               string    `json:"operation"`
+	OperationLabel          string    `json:"operationLabel,omitempty"`
+	Stage                   string    `json:"stage"`
+	StageLabel              string    `json:"stageLabel,omitempty"`
+	SourceType              string    `json:"sourceType,omitempty"`
+	SourceLabel             string    `json:"sourceLabel,omitempty"`
+	UpstreamKeyName         string    `json:"upstreamKeyName,omitempty"`
+	Success                 bool      `json:"success"`
+	HTTPStatus              int       `json:"httpStatus,omitempty"`
+	Detail                  string    `json:"detail,omitempty"`
+	RawDetail               string    `json:"rawDetail,omitempty"`
+	ProxyMode               string    `json:"proxyMode,omitempty"`
+	ProxySource             string    `json:"proxySource,omitempty"`
+	ProxySourceLabel        string    `json:"proxySourceLabel,omitempty"`
+	UpstreamProxyID         uint      `json:"upstreamProxyId,omitempty"`
+	UpstreamProxyName       string    `json:"upstreamProxyName,omitempty"`
+	UpstreamProxyType       string    `json:"upstreamProxyType,omitempty"`
+	UpstreamProxyHostPort   string    `json:"upstreamProxyHostPort,omitempty"`
+	UpstreamProxyURLPreview string    `json:"upstreamProxyUrlPreview,omitempty"`
+	UpstreamProxyManagedBy  string    `json:"upstreamProxyManagedBy,omitempty"`
+	EgressLabel             string    `json:"egressLabel,omitempty"`
 }
 
 type upstreamRuntimeSnapshot struct {
@@ -50,7 +65,11 @@ type upstreamRuntimeStore struct {
 	events []upstreamRuntimeEvent
 }
 
-var systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+var (
+	systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+	upstreamRuntimeLogMu       sync.Mutex
+	upstreamRuntimeLogMaxBytes int64 = 200 << 20
+)
 
 func GetUpstreamRuntime(sched *scheduler.Scheduler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
@@ -72,6 +91,7 @@ func recordUpstreamRuntimeEventWithRaw(operation, stage, plaintextKey string, su
 	if trimmedRawDetail == "" && sourceType != "gateway_internal" {
 		trimmedRawDetail = trimmedDetail
 	}
+	egress := resolveUpstreamRuntimeEgress(plaintextKey)
 	event := upstreamRuntimeEvent{
 		At:              time.Now(),
 		Operation:       strings.TrimSpace(operation),
@@ -86,7 +106,11 @@ func recordUpstreamRuntimeEventWithRaw(operation, stage, plaintextKey string, su
 		Detail:          trimmedDetail,
 		RawDetail:       trimmedRawDetail,
 	}
+	applyEgressToEvent(&event, egress)
 	systemUpstreamRuntimeStore.record(event)
+	if err := appendUpstreamRuntimeEventLog(event); err != nil {
+		log.Printf("upstream runtime log append skipped: %v", err)
+	}
 }
 
 func upstreamOperationLabel(operation string) string {
@@ -278,4 +302,213 @@ func truncateUpstreamRuntimeRawDetail(value string, limit int) string {
 		return value
 	}
 	return value[:limit] + "\n...[truncated]"
+}
+
+func appendUpstreamRuntimeEventLog(event upstreamRuntimeEvent) error {
+	line, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+
+	path := utils.ResolveUpstreamRuntimeLogPath()
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+
+	upstreamRuntimeLogMu.Lock()
+	defer upstreamRuntimeLogMu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := cleanupUpstreamRuntimeLogForAppend(path, int64(len(line))); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.Write(line)
+	return err
+}
+
+func cleanupUpstreamRuntimeLogForAppend(path string, appendBytes int64) error {
+	maxBytes := upstreamRuntimeLogMaxBytes
+	if maxBytes <= 0 {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Size()+appendBytes <= maxBytes {
+		return nil
+	}
+	return os.Truncate(path, 0)
+}
+
+// upstreamRuntimeEgress holds resolved proxy/egress metadata for a runtime event.
+type upstreamRuntimeEgress struct {
+	Mode        string
+	Source      string
+	SourceLabel string
+	ProxyID     uint
+	ProxyName   string
+	ProxyType   string
+	HostPort    string
+	URLPreview  string
+	ManagedBy   string
+	Label       string
+}
+
+// resolveUpstreamRuntimeEgress determines the egress metadata for a given plaintext key.
+// If plaintextKey is empty, returns zero value (no proxy/direct shown).
+func resolveUpstreamRuntimeEgress(plaintextKey string) upstreamRuntimeEgress {
+	plaintextKey = strings.TrimSpace(plaintextKey)
+	if plaintextKey == "" {
+		return upstreamRuntimeEgress{}
+	}
+
+	// Try key-bound proxy first.
+	if info, ok := lookupKeyRuntimeInfo(plaintextKey); ok {
+		if info.ProxyID > 0 {
+			if proxyInfo, found := lookupProxyRuntimeInfo(info.ProxyID); found {
+				return buildEgressFromProxyInfo(proxyInfo, "key")
+			}
+		}
+		// Fallback: key has ProxyURL but no resolved proxy (legacy/abnormal index).
+		if trimmedURL := strings.TrimSpace(info.ProxyURL); trimmedURL != "" {
+			preview := safeProxyURLPreview(trimmedURL)
+			return upstreamRuntimeEgress{
+				Mode:        "proxy",
+				Source:      "key",
+				SourceLabel: "Key 绑定代理",
+				ProxyID:     info.ProxyID,
+				ProxyName:   info.ProxyName,
+				URLPreview:  preview,
+				Label:       egressLabelFromNameOrPreview(info.ProxyName, preview),
+			}
+		}
+	}
+
+	// Try system proxy.
+	cfg := loadSystemConfig()
+	if sysInfo, ok := resolveSystemProxyRuntimeInfo(cfg); ok && strings.TrimSpace(sysInfo.URL) != "" {
+		return buildEgressFromProxyInfo(sysInfo, "system")
+	}
+
+	// Direct connection.
+	return upstreamRuntimeEgress{
+		Mode:        "direct",
+		Source:      "direct",
+		SourceLabel: "直连",
+		Label:       "直连",
+	}
+}
+
+// buildEgressFromProxyInfo constructs egress metadata from an upstreamProxyRuntimeInfo.
+func buildEgressFromProxyInfo(proxyInfo upstreamProxyRuntimeInfo, source string) upstreamRuntimeEgress {
+	sourceLabel := "系统代理"
+	if source == "key" {
+		sourceLabel = "Key 绑定代理"
+	}
+	preview := ""
+	if proxyInfo.Type != "" && proxyInfo.HostPort != "" {
+		preview = proxyInfo.Type + "://" + proxyInfo.HostPort
+	} else if strings.TrimSpace(proxyInfo.URL) != "" {
+		preview = safeProxyURLPreview(proxyInfo.URL)
+	}
+	return upstreamRuntimeEgress{
+		Mode:        "proxy",
+		Source:      source,
+		SourceLabel: sourceLabel,
+		ProxyID:     proxyInfo.ID,
+		ProxyName:   proxyInfo.Name,
+		ProxyType:   proxyInfo.Type,
+		HostPort:    proxyInfo.HostPort,
+		URLPreview:  preview,
+		ManagedBy:   proxyInfo.ManagedBy,
+		Label:       egressLabelFromNameOrPreview(proxyInfo.Name, preview),
+	}
+}
+
+// egressLabelFromNameOrPreview returns the best display label for an egress.
+func egressLabelFromNameOrPreview(name, preview string) string {
+	name = strings.TrimSpace(name)
+	if name != "" {
+		return name
+	}
+	preview = strings.TrimSpace(preview)
+	if preview != "" {
+		return preview
+	}
+	return "直连"
+}
+
+// safeProxyURLPreview extracts scheme, host and port from a proxy URL, stripping credentials.
+// Input: "http://user:pass@host:port", "socks5h://127.0.0.1:21084", etc.
+// Output: "http://host:port", "socks5h://127.0.0.1:21084", or empty string on failure.
+func safeProxyURLPreview(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		// Fallback: try to extract scheme://hostPort from the raw string.
+		return safeProxyURLPreviewFallback(raw)
+	}
+	scheme := strings.TrimSpace(parsed.Scheme)
+	hostPort := strings.TrimSpace(parsed.Host)
+	if scheme == "" || hostPort == "" {
+		return safeProxyURLPreviewFallback(raw)
+	}
+	return scheme + "://" + hostPort
+}
+
+// safeProxyURLPreviewFallback is a best-effort extraction for malformed URLs.
+func safeProxyURLPreviewFallback(raw string) string {
+	raw = strings.TrimSpace(raw)
+	// Find scheme.
+	idx := strings.Index(raw, "://")
+	if idx <= 0 {
+		return ""
+	}
+	scheme := raw[:idx]
+	rest := raw[idx+3:]
+	// Strip credentials: remove everything before and including '@'.
+	if atIdx := strings.LastIndex(rest, "@"); atIdx >= 0 {
+		rest = rest[atIdx+1:]
+	}
+	// rest should now be host:port or host.
+	// Trim any path/query/fragment.
+	if suffixIdx := strings.IndexAny(rest, "/?#"); suffixIdx >= 0 {
+		rest = rest[:suffixIdx]
+	}
+	if rest == "" {
+		return ""
+	}
+	return scheme + "://" + rest
+}
+
+// applyEgressToEvent copies egress metadata onto the event.
+func applyEgressToEvent(event *upstreamRuntimeEvent, egress upstreamRuntimeEgress) {
+	if egress.Source == "" && egress.Mode == "" {
+		return
+	}
+	event.ProxyMode = egress.Mode
+	event.ProxySource = egress.Source
+	event.ProxySourceLabel = egress.SourceLabel
+	event.UpstreamProxyID = egress.ProxyID
+	event.UpstreamProxyName = egress.ProxyName
+	event.UpstreamProxyType = egress.ProxyType
+	event.UpstreamProxyHostPort = egress.HostPort
+	event.UpstreamProxyURLPreview = egress.URLPreview
+	event.UpstreamProxyManagedBy = egress.ManagedBy
+	event.EgressLabel = egress.Label
 }

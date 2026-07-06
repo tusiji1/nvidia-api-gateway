@@ -80,3 +80,7 @@ func ResolveXrayCoreDir() string {
 func ResolveXrayLogPath() string {
 	return filepath.Join(ResolveGatewayLogsDir(), "xray", "xray.log")
 }
+
+func ResolveUpstreamRuntimeLogPath() string {
+	return filepath.Join(ResolveGatewayLogsDir(), "upstream_runtime", "upstream_runtime.log")
+}

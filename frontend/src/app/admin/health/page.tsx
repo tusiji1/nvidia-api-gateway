@@ -97,35 +97,52 @@ type UpstreamRuntimeSnapshot = {
       dead: number;
     } | null;
   };
-  lastEvent?: {
-    at: string;
-    operation: string;
-    operationLabel?: string;
-    stage: string;
-    stageLabel?: string;
-    sourceType?: string;
-    sourceLabel?: string;
-    upstreamKeyName?: string;
-    success: boolean;
-    httpStatus?: number;
-    detail?: string;
-    rawDetail?: string;
-  } | null;
-  recentEvents: Array<{
-    at: string;
-    operation: string;
-    operationLabel?: string;
-    stage: string;
-    stageLabel?: string;
-    sourceType?: string;
-    sourceLabel?: string;
-    upstreamKeyName?: string;
-    success: boolean;
-    httpStatus?: number;
-    detail?: string;
-    rawDetail?: string;
-  }>;
+  lastEvent?: UpstreamRuntimeEvent | null;
+  recentEvents: UpstreamRuntimeEvent[];
 };
+
+type UpstreamRuntimeEvent = {
+  at: string;
+  operation: string;
+  operationLabel?: string;
+  stage: string;
+  stageLabel?: string;
+  sourceType?: string;
+  sourceLabel?: string;
+  upstreamKeyName?: string;
+  success: boolean;
+  httpStatus?: number;
+  detail?: string;
+  rawDetail?: string;
+  proxyMode?: string;
+  proxySource?: string;
+  proxySourceLabel?: string;
+  upstreamProxyId?: number;
+  upstreamProxyName?: string;
+  upstreamProxyType?: string;
+  upstreamProxyHostPort?: string;
+  upstreamProxyUrlPreview?: string;
+  upstreamProxyManagedBy?: string;
+  egressLabel?: string;
+};
+
+function formatEgressMain(event: UpstreamRuntimeEvent): string {
+  if (event.egressLabel) return event.egressLabel;
+  if (event.proxyMode === "direct") return "直连";
+  if (event.upstreamProxyName) return event.upstreamProxyName;
+  if (event.upstreamProxyUrlPreview) return event.upstreamProxyUrlPreview;
+  return "-";
+}
+
+function formatEgressSub(event: UpstreamRuntimeEvent): string | null {
+  if (!event.proxySource) return null;
+  const parts: string[] = [];
+  if (event.proxySourceLabel) parts.push(event.proxySourceLabel);
+  if (event.upstreamProxyType) parts.push(event.upstreamProxyType);
+  if (event.upstreamProxyHostPort) parts.push(event.upstreamProxyHostPort);
+  if (event.upstreamProxyId) parts.push(`ID ${event.upstreamProxyId}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 export default function HealthPage() {
   const { data, error, mutate, isLoading } = useSWR<HealthReport>("/api/health/report", fetcher);
@@ -278,6 +295,11 @@ export default function HealthPage() {
                   </div>
                   <div>来源：<span className="font-medium text-slate-900">{runtimeData.lastEvent.sourceLabel || "网关内部阶段"}</span></div>
                   <div>上游 Key：<span className="font-medium text-slate-900">{runtimeData.lastEvent.upstreamKeyName || "（还未选中任何 NVIDIA 官方 Key）"}</span></div>
+                  <div>出口：<span className="font-medium text-slate-900">{formatEgressMain(runtimeData.lastEvent)}</span>
+                    {formatEgressSub(runtimeData.lastEvent) ? (
+                      <span className="ml-2 text-xs text-slate-500">{formatEgressSub(runtimeData.lastEvent)}</span>
+                    ) : null}
+                  </div>
                   <div>结果：{runtimeData.lastEvent.success ? "成功" : "失败"}{runtimeData.lastEvent.httpStatus ? ` / HTTP ${runtimeData.lastEvent.httpStatus}` : ""}</div>
                   {runtimeData.lastEvent.detail ? <div className="break-all text-slate-600">摘要：{runtimeData.lastEvent.detail}</div> : null}
                   {runtimeData.lastEvent.rawDetail ? (
@@ -304,6 +326,7 @@ export default function HealthPage() {
                       <th className="px-3 py-3">阶段</th>
                       <th className="px-3 py-3">来源</th>
                       <th className="px-3 py-3">上游 Key</th>
+                      <th className="px-3 py-3">出口</th>
                       <th className="px-3 py-3">结果</th>
                       <th className="px-3 py-3">真实细节</th>
                     </tr>
@@ -322,6 +345,12 @@ export default function HealthPage() {
                         </td>
                         <td className="px-3 py-3">{event.sourceLabel || "网关内部阶段"}</td>
                         <td className="px-3 py-3">{event.upstreamKeyName || "-"}</td>
+                        <td className="px-3 py-3">
+                          <div className="font-medium text-slate-900">{formatEgressMain(event)}</div>
+                          {formatEgressSub(event) ? (
+                            <div className="text-[11px] text-slate-500 break-all">{formatEgressSub(event)}</div>
+                          ) : null}
+                        </td>
                         <td className="px-3 py-3">{event.success ? "成功" : "失败"}{event.httpStatus ? ` · ${event.httpStatus}` : ""}</td>
                         <td className="px-3 py-3 max-w-xl whitespace-pre-wrap break-all">{event.rawDetail || event.detail || "-"}</td>
                       </tr>
