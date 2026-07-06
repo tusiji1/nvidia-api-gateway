@@ -167,8 +167,18 @@ func buildConfiguredUpstreamTransport(cfg models.SystemConfig, raw string) (*htt
 			transport.DialContext = dialer.DialContext
 			hardenProxyTransport(transport)
 			return transport, nil
-		case "socks5", "socks5h", "dokodemo":
-			// dokodemo-door / socks5 透明代理模式：
+		case "socks5", "socks5h":
+			// 真正的 SOCKS5 协议：走 SOCKS5 handshake（包括 ssh -D 动态端口）
+			dialContext, err := buildSOCKS5DialContextWithTimeout(setting.URL, connectTimeout)
+			if err != nil {
+				return nil, err
+			}
+			transport.Proxy = nil
+			transport.DialContext = dialContext
+			hardenProxyTransport(transport)
+			return transport, nil
+		case "dokodemo":
+			// dokodemo-door 透明代理模式：
 			// Go 直接 TCP 连接本地端口，xray 自动转发到目标地址
 			proxyHost := setting.URL.Host
 			dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 60 * time.Second}
