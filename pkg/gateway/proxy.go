@@ -104,8 +104,17 @@ func (g *Gateway) acquireLatencyAwareKey(ctx context.Context, cfg models.SystemC
 		recordUpstreamRuntimeEvent(operation, "scheduler_error", "", false, 0, err.Error())
 		return "", false, err
 	}
-	candidates = latencyAwarePooledKeys(candidates, cfg)
-	for _, key := range candidates {
+	selection := latencyAwarePooledKeySelection(candidates, cfg)
+
+	if selection.Mode == "none" && selection.Reason != "" {
+		detail := fmt.Sprintf("延迟感知号池暂未生效：%s candidates=%d known=%d unknown=%d，将回退原始调度",
+			selection.Reason, selection.CandidateCount, selection.KnownCount, selection.UnknownCount)
+		raw := buildPoolSelectionRawDetail(selection)
+		recordUpstreamRuntimeEventWithRaw(operation, "latency_pool_skipped", "", false, 0, detail, raw)
+		return "", false, nil
+	}
+
+	for _, key := range selection.Keys {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
@@ -119,11 +128,66 @@ func (g *Gateway) acquireLatencyAwareKey(ctx context.Context, cfg models.SystemC
 			return "", false, err
 		}
 		if acquired {
-			recordUpstreamRuntimeEvent(operation, "key_selected", key, true, 0, "已根据近期首段延迟统计优先选择 NVIDIA 官方 Key")
+			detail := buildPoolSelectionDetail(selection, exclude)
+			raw := buildPoolSelectionRawDetail(selection)
+			recordUpstreamRuntimeEventWithRaw(operation, "key_selected", key, true, 0, detail, raw)
 			return key, true, nil
 		}
 	}
+
+	if len(selection.Keys) > 0 {
+		detail := fmt.Sprintf("延迟感知号池候选全部不可用（被占满或排除），将回退原始调度；candidates=%d known=%d unknown=%d",
+			selection.CandidateCount, selection.KnownCount, selection.UnknownCount)
+		raw := buildPoolSelectionRawDetail(selection)
+		recordUpstreamRuntimeEventWithRaw(operation, "latency_pool_exhausted", "", false, 0, detail, raw)
+	}
 	return "", false, nil
+}
+
+// buildPoolSelectionDetail 构建 key_selected 事件的 detail 字段。
+func buildPoolSelectionDetail(sel latencyAwarePoolSelection, exclude map[string]struct{}) string {
+	if sel.Mode == "pool" {
+		detail := fmt.Sprintf("已根据 Hot/Warm/Explore 号池选择 NVIDIA 官方 Key；preferred=%s actual=%s phase=%d/%d candidates=%d known=%d unknown=%d hot=%d warm=%d explore=%d weights=%d/%d/%d poolSplit=%d/%d",
+			sel.PreferredPool, sel.ActualPool, sel.Phase+1, sel.Cycle,
+			sel.CandidateCount, sel.KnownCount, sel.UnknownCount,
+			sel.HotCount, sel.WarmCount, sel.ExploreCount,
+			sel.HotWeight, sel.WarmWeight, sel.ExploreWeight,
+			sel.HotPoolPercent, sel.WarmPoolPercent)
+		if sel.Fallback {
+			detail += " [fallback]"
+		}
+		if len(exclude) > 0 {
+			detail += " [selected_after_exclusions]"
+		}
+		return detail
+	}
+	if sel.Mode == "ewma" {
+		return fmt.Sprintf("已根据 EWMA 首段延迟排序选择 NVIDIA 官方 Key；pool=ewma reason=%s candidates=%d",
+			sel.Reason, sel.CandidateCount)
+	}
+	return "已根据近期首段延迟统计优先选择 NVIDIA 官方 Key"
+}
+
+// buildPoolSelectionRawDetail 构建 key_selected 事件的 rawDetail 字段（多行文本，便于 UI 表格查看）。
+func buildPoolSelectionRawDetail(sel latencyAwarePoolSelection) string {
+	lines := []string{"latency-aware pool selection"}
+	lines = append(lines, "mode="+sel.Mode)
+	lines = append(lines, "preferred_pool="+sel.PreferredPool)
+	lines = append(lines, "actual_pool="+sel.ActualPool)
+	lines = append(lines, fmt.Sprintf("fallback=%v", sel.Fallback))
+	if sel.Reason != "" {
+		lines = append(lines, "reason="+sel.Reason)
+	}
+	if sel.Mode == "pool" && sel.Cycle > 0 {
+		lines = append(lines, fmt.Sprintf("phase=%d/%d", sel.Phase+1, sel.Cycle))
+	}
+	lines = append(lines, fmt.Sprintf("candidates=%d known=%d unknown=%d", sel.CandidateCount, sel.KnownCount, sel.UnknownCount))
+	if sel.Mode == "pool" {
+		lines = append(lines, fmt.Sprintf("pools hot=%d warm=%d explore=%d", sel.HotCount, sel.WarmCount, sel.ExploreCount))
+		lines = append(lines, fmt.Sprintf("weights hot=%d warm=%d explore=%d", sel.HotWeight, sel.WarmWeight, sel.ExploreWeight))
+		lines = append(lines, fmt.Sprintf("pool_split hot=%d warm=%d", sel.HotPoolPercent, sel.WarmPoolPercent))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (g *Gateway) acquireAlternateKey(ctx context.Context, cfg models.SystemConfig, maxConcurrency int, operation string, exclude map[string]struct{}) (string, error) {
