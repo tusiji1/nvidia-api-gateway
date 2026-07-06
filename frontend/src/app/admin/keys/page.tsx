@@ -110,6 +110,7 @@ export default function APIKeysPage() {
   const [bulkProxyId, setBulkProxyId] = useState<string>("");
   const [bulkProxyGroup, setBulkProxyGroup] = useState<string>("");
   const [bulkBinding, setBulkBinding] = useState(false);
+  const [bulkProxyEditorOpen, setBulkProxyEditorOpen] = useState(false);
 
   useEffect(() => {
     if (!message && !errorMessage) return;
@@ -156,6 +157,7 @@ export default function APIKeysPage() {
 
   const clearSelectedKeys = () => {
     setSelectedKeyIds([]);
+    setBulkProxyEditorOpen(false);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -459,42 +461,6 @@ export default function APIKeysPage() {
         </div>
       ) : null}
 
-      <Card className="border border-slate-200/70 bg-white/90 shadow-sm">
-        <CardHeader>
-          <CardTitle>{"批量绑定代理"}</CardTitle>
-          <CardDescription>{"先勾选下面的上游 key，再统一绑定到某个代理，或一键清空代理绑定回到全局代理。"}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="text-sm text-slate-600">{"已选择 "}<span className="font-semibold text-slate-900">{activeSelectedKeyIds.length}</span>{" 个 key"}</div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={toggleSelectAllVisible}>{allVisibleSelected ? "取消全选当前列表" : "全选当前列表"}</Button>
-              <Button variant="outline" size="sm" onClick={clearSelectedKeys}>{"清空选择"}</Button>
-            </div>
-          </div>
-          <div className="grid gap-3 md:grid-cols-[1fr_auto_auto]">
-            <Select value={bulkProxyId} onChange={(e) => setBulkProxyId(e.target.value)}>
-              <option value="">{"选择要绑定的代理"}</option>
-              {bindableProxies.map((proxy) => (
-                <option key={proxy.id} value={String(proxy.id)}>{proxy.name} {"·"} {proxy.type}{proxy.group ? ` · ${proxy.group}` : ""}</option>
-              ))}
-            </Select>
-            <Button onClick={() => handleBulkProxyBinding("proxy")} disabled={bulkBinding || activeSelectedKeyIds.length === 0 || !bulkProxyId}>{bulkBinding ? "处理中..." : "按代理批量绑定"}</Button>
-            <Button variant="outline" onClick={() => handleBulkProxyBinding("clear")} disabled={bulkBinding || activeSelectedKeyIds.length === 0}>{"批量清空代理"}</Button>
-          </div>
-          <div className="grid gap-3 md:grid-cols-[1fr_auto]">
-            <Select value={bulkProxyGroup} onChange={(e) => setBulkProxyGroup(e.target.value)}>
-              <option value="">{"选择要轮询分配的分组"}</option>
-              {proxyGroups.map((group) => (
-                <option key={group} value={group}>{group}</option>
-              ))}
-            </Select>
-            <Button variant="outline" onClick={() => handleBulkProxyBinding("group")} disabled={bulkBinding || activeSelectedKeyIds.length === 0 || !bulkProxyGroup}>{bulkBinding ? "处理中..." : "按分组轮询绑定"}</Button>
-          </div>
-          <div className="text-xs leading-6 text-slate-500">{"没有绑定代理的 key，会继续跟随系统设置里的全局上游代理；如果全局代理也为空，就按环境变量或直连逻辑处理。"}</div>
-        </CardContent>
-      </Card>
-
       <section className="grid gap-6 xl:grid-cols-[0.9fr_1.1fr]">
         <Card className="border border-slate-200/70 bg-white/90 shadow-sm">
           <CardHeader>
@@ -553,10 +519,48 @@ export default function APIKeysPage() {
 
       <Card className="border border-slate-200/70 bg-white/90 shadow-sm">
         <CardHeader>
-          <CardTitle>当前 key 列表</CardTitle>
-          <CardDescription>可以编辑名称和权重，也可以直接禁用、探测或删除。</CardDescription>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <CardTitle>当前 key 列表</CardTitle>
+              <CardDescription>可以编辑名称和权重，也可以直接禁用、探测或删除。</CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">已选 {activeSelectedKeyIds.length}</span>
+              <Button variant="outline" size="sm" onClick={toggleSelectAllVisible}>{allVisibleSelected ? "取消全选" : "全选当前列表"}</Button>
+              <Button size="sm" onClick={() => setBulkProxyEditorOpen((v) => !v)} disabled={activeSelectedKeyIds.length === 0}>{bulkProxyEditorOpen ? "收起代理面板" : "批量修改代理"}</Button>
+              <Button variant="outline" size="sm" onClick={clearSelectedKeys} disabled={activeSelectedKeyIds.length === 0}>清空选择</Button>
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {bulkProxyEditorOpen && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm text-slate-600">目标：已选择 <span className="font-semibold text-slate-900">{activeSelectedKeyIds.length}</span> 个 key</div>
+                <Button variant="ghost" size="sm" onClick={() => setBulkProxyEditorOpen(false)}>收起</Button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-[1fr_auto_auto]">
+                <Select value={bulkProxyId} onChange={(e) => setBulkProxyId(e.target.value)}>
+                  <option value="">选择要绑定的代理</option>
+                  {bindableProxies.map((proxy) => (
+                    <option key={proxy.id} value={String(proxy.id)}>{proxy.name} · {proxy.type}{proxy.group ? ` · ${proxy.group}` : ""}</option>
+                  ))}
+                </Select>
+                <Button onClick={() => handleBulkProxyBinding("proxy")} disabled={bulkBinding || activeSelectedKeyIds.length === 0 || !bulkProxyId}>{bulkBinding ? "处理中..." : "绑定到代理"}</Button>
+                <Button variant="outline" onClick={() => handleBulkProxyBinding("clear")} disabled={bulkBinding || activeSelectedKeyIds.length === 0}>清空代理绑定</Button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-[1fr_auto]">
+                <Select value={bulkProxyGroup} onChange={(e) => setBulkProxyGroup(e.target.value)}>
+                  <option value="">选择要轮询分配的分组</option>
+                  {proxyGroups.map((group) => (
+                    <option key={group} value={group}>{group}</option>
+                  ))}
+                </Select>
+                <Button variant="outline" onClick={() => handleBulkProxyBinding("group")} disabled={bulkBinding || activeSelectedKeyIds.length === 0 || !bulkProxyGroup}>{bulkBinding ? "处理中..." : "按分组轮询"}</Button>
+              </div>
+              <div className="text-xs leading-6 text-slate-500">没有绑定代理的 key，会继续跟随系统设置里的全局上游代理；如果全局代理也为空，就按环境变量或直连逻辑处理。</div>
+            </div>
+          )}
           {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">读取 key 列表失败，请稍后重试。</div> : null}
           {sortedKeys.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center text-sm text-slate-500">当前还没有上游 key。</div>
@@ -649,4 +653,3 @@ function renderStatus(status: string) {
 function formatDate(value: string) {
   return new Date(value).toLocaleString();
 }
-
