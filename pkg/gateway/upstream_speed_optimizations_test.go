@@ -426,3 +426,349 @@ func TestLatencyAwarePooledKeysEmptyCandidates(t *testing.T) {
 		t.Fatalf("expected nil for empty candidates, got %v", result)
 	}
 }
+
+func TestLatencyAwarePooledKeySelectionIncludesPoolMetadata(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	for i := 0; i < 5; i++ {
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+	}
+
+	candidates := []string{"fast", "medium", "slow", "unknown"}
+	sel := latencyAwarePooledKeySelection(candidates, cfg)
+
+	if sel.Mode != "pool" {
+		t.Fatalf("expected mode=pool, got %q", sel.Mode)
+	}
+	if sel.PreferredPool != "hot" {
+		t.Fatalf("expected preferred pool=hot on first call, got %q", sel.PreferredPool)
+	}
+	if sel.ActualPool != "hot" {
+		t.Fatalf("expected actual pool=hot, got %q", sel.ActualPool)
+	}
+	if sel.Fallback {
+		t.Fatal("expected no fallback on first call")
+	}
+	if sel.KnownCount != 3 {
+		t.Fatalf("expected known=3, got %d", sel.KnownCount)
+	}
+	if sel.UnknownCount != 1 {
+		t.Fatalf("expected unknown=1, got %d", sel.UnknownCount)
+	}
+	if sel.CandidateCount != 4 {
+		t.Fatalf("expected candidate=4, got %d", sel.CandidateCount)
+	}
+	if sel.HotCount < 1 {
+		t.Fatalf("expected hot pool >= 1, got %d", sel.HotCount)
+	}
+	if sel.HotWeight != 7 || sel.WarmWeight != 2 || sel.ExploreWeight != 1 {
+		t.Fatalf("expected reduced weights 7/2/1, got %d/%d/%d", sel.HotWeight, sel.WarmWeight, sel.ExploreWeight)
+	}
+	if sel.Cycle != 10 {
+		t.Fatalf("expected cycle=10, got %d", sel.Cycle)
+	}
+	if sel.Phase != 0 {
+		t.Fatalf("expected phase=0 on first call, got %d", sel.Phase)
+	}
+	if len(sel.Keys) == 0 {
+		t.Fatal("expected non-empty keys")
+	}
+	if sel.Keys[0] != "fast" {
+		t.Fatalf("expected first key=fast in hot phase, got %q", sel.Keys[0])
+	}
+	if sel.HotPoolPercent != 30 || sel.WarmPoolPercent != 80 {
+		t.Fatalf("expected pool split 30/80, got %d/%d", sel.HotPoolPercent, sel.WarmPoolPercent)
+	}
+}
+
+func TestLatencyAwarePooledKeySelectionDisabledPoolUsesEWMAReason(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+	cfg.LatencyAwarePoolEnabled = false
+
+	for i := 0; i < 3; i++ {
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+	}
+
+	sel := latencyAwarePooledKeySelection([]string{"slow", "unknown", "fast", "medium"}, cfg)
+	if sel.Mode != "ewma" {
+		t.Fatalf("expected mode=ewma, got %q", sel.Mode)
+	}
+	if sel.PreferredPool != "ewma" {
+		t.Fatalf("expected preferred pool=ewma, got %q", sel.PreferredPool)
+	}
+	if sel.Reason != "pool_disabled" {
+		t.Fatalf("expected reason=pool_disabled, got %q", sel.Reason)
+	}
+	if len(sel.Keys) != 3 {
+		t.Fatalf("expected 3 ranked keys, got %d: %v", len(sel.Keys), sel.Keys)
+	}
+	if sel.Keys[0] != "fast" || sel.Keys[1] != "medium" || sel.Keys[2] != "slow" {
+		t.Fatalf("expected EWMA order fast/medium/slow, got %v", sel.Keys)
+	}
+	if sel.KnownCount != 3 || sel.UnknownCount != 1 {
+		t.Fatalf("expected known=3 unknown=1, got known=%d unknown=%d", sel.KnownCount, sel.UnknownCount)
+	}
+}
+
+func TestLatencyAwarePooledKeySelectionFallbackWhenPreferredPoolEmpty(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+	cfg.LatencyAwareHotSelectionPercent = 0
+	cfg.LatencyAwareWarmSelectionPercent = 1
+	cfg.LatencyAwareExploreSelectionPercent = 0
+
+	recordUpstreamLatencySample("only", 100*time.Millisecond, cfg)
+	recordUpstreamLatencySample("only", 150*time.Millisecond, cfg)
+
+	sel := latencyAwarePooledKeySelection([]string{"only", "unknown"}, cfg)
+	if sel.Mode != "pool" {
+		t.Fatalf("expected mode=pool, got %q", sel.Mode)
+	}
+	if sel.PreferredPool != "warm" {
+		t.Fatalf("expected preferred pool=warm, got %q", sel.PreferredPool)
+	}
+	if !sel.Fallback {
+		t.Fatal("expected fallback when preferred warm pool is empty")
+	}
+	if sel.ActualPool != "hot" {
+		t.Fatalf("expected actual pool=hot, got %q", sel.ActualPool)
+	}
+	if len(sel.Keys) == 0 || sel.Keys[0] != "only" {
+		t.Fatalf("expected only key first after fallback, got %v", sel.Keys)
+	}
+}
+
+func TestLatencyAwarePooledKeySelectionNoKnownKeys(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	sel := latencyAwarePooledKeySelection([]string{"a", "b", "c"}, cfg)
+	if sel.Mode != "none" {
+		t.Fatalf("expected mode=none, got %q", sel.Mode)
+	}
+	if sel.Reason != "no_known_keys" {
+		t.Fatalf("expected reason=no_known_keys, got %q", sel.Reason)
+	}
+	if sel.KnownCount != 0 {
+		t.Fatalf("expected known=0, got %d", sel.KnownCount)
+	}
+	if sel.Keys != nil {
+		t.Fatalf("expected nil keys, got %v", sel.Keys)
+	}
+}
+
+func TestAcquireLatencyAwareKeyRecordsPoolSelectionDetail(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	for i := 0; i < 5; i++ {
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("medium", 500*time.Millisecond, cfg)
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+	}
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "fast", 1); err != nil {
+		t.Fatalf("AddKey fast: %v", err)
+	}
+	if err := sched.AddKey(ctx, "medium", 1); err != nil {
+		t.Fatalf("AddKey medium: %v", err)
+	}
+	if err := sched.AddKey(ctx, "slow", 1); err != nil {
+		t.Fatalf("AddKey slow: %v", err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	key, ok, err := gw.acquireLatencyAwareKey(ctx, cfg, 3, "test.pool", nil)
+	if err != nil {
+		t.Fatalf("acquireLatencyAwareKey: %v", err)
+	}
+	if !ok || key == "" {
+		t.Fatal("expected to acquire a key")
+	}
+
+	snap := systemUpstreamRuntimeStore.snapshot(nil)
+	if len(snap.RecentEvents) == 0 {
+		t.Fatal("expected runtime events")
+	}
+	last := snap.RecentEvents[len(snap.RecentEvents)-1]
+	if last.Stage != "key_selected" {
+		t.Fatalf("expected stage=key_selected, got %q", last.Stage)
+	}
+	if !strings.Contains(last.Detail, "Hot/Warm/Explore") {
+		t.Fatalf("expected detail to contain Hot/Warm/Explore, got %q", last.Detail)
+	}
+	if !strings.Contains(last.Detail, "preferred=") {
+		t.Fatalf("expected detail to contain preferred=, got %q", last.Detail)
+	}
+	if !strings.Contains(last.Detail, "phase=") {
+		t.Fatalf("expected detail to contain phase=, got %q", last.Detail)
+	}
+	if !strings.Contains(last.RawDetail, "preferred_pool=") {
+		t.Fatalf("expected rawDetail to contain preferred_pool=, got %q", last.RawDetail)
+	}
+	if !strings.Contains(last.RawDetail, "pools hot=") {
+		t.Fatalf("expected rawDetail to contain pools hot=, got %q", last.RawDetail)
+	}
+	if !strings.Contains(last.RawDetail, "mode=pool") {
+		t.Fatalf("expected rawDetail to contain mode=pool, got %q", last.RawDetail)
+	}
+}
+
+func TestAcquireLatencyAwareKeyRecordsNoKnownSkip(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "a", 1); err != nil {
+		t.Fatalf("AddKey a: %v", err)
+	}
+	if err := sched.AddKey(ctx, "b", 1); err != nil {
+		t.Fatalf("AddKey b: %v", err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	key, ok, err := gw.acquireLatencyAwareKey(ctx, cfg, 3, "test.skip", nil)
+	if err != nil {
+		t.Fatalf("acquireLatencyAwareKey: %v", err)
+	}
+	if ok || key != "" {
+		t.Fatalf("expected no key acquired, got ok=%v key=%q", ok, key)
+	}
+
+	snap := systemUpstreamRuntimeStore.snapshot(nil)
+	if len(snap.RecentEvents) == 0 {
+		t.Fatal("expected runtime events")
+	}
+	last := snap.RecentEvents[len(snap.RecentEvents)-1]
+	if last.Stage != "latency_pool_skipped" {
+		t.Fatalf("expected stage=latency_pool_skipped, got %q", last.Stage)
+	}
+	if !strings.Contains(last.Detail, "no_known_keys") {
+		t.Fatalf("expected detail to contain no_known_keys, got %q", last.Detail)
+	}
+	if !strings.Contains(last.RawDetail, "reason=no_known_keys") {
+		t.Fatalf("expected rawDetail to contain reason=no_known_keys, got %q", last.RawDetail)
+	}
+	if last.Success {
+		t.Fatal("expected success=false for skipped event")
+	}
+}
+
+func TestAcquireLatencyAwareKeyRecordsEWMASelectionDetail(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+	cfg.LatencyAwarePoolEnabled = false
+
+	for i := 0; i < 3; i++ {
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+	}
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "slow", 1); err != nil {
+		t.Fatalf("AddKey slow: %v", err)
+	}
+	if err := sched.AddKey(ctx, "fast", 1); err != nil {
+		t.Fatalf("AddKey fast: %v", err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	key, ok, err := gw.acquireLatencyAwareKey(ctx, cfg, 3, "test.ewma", nil)
+	if err != nil {
+		t.Fatalf("acquireLatencyAwareKey: %v", err)
+	}
+	if !ok || key != "fast" {
+		t.Fatalf("expected fast acquired through EWMA, got ok=%v key=%q", ok, key)
+	}
+
+	snap := systemUpstreamRuntimeStore.snapshot(nil)
+	if len(snap.RecentEvents) == 0 {
+		t.Fatal("expected runtime events")
+	}
+	last := snap.RecentEvents[len(snap.RecentEvents)-1]
+	if last.Stage != "key_selected" {
+		t.Fatalf("expected stage=key_selected, got %q", last.Stage)
+	}
+	if !strings.Contains(last.Detail, "pool=ewma") || !strings.Contains(last.Detail, "reason=pool_disabled") {
+		t.Fatalf("expected EWMA detail with pool_disabled, got %q", last.Detail)
+	}
+	if !strings.Contains(last.RawDetail, "mode=ewma") || !strings.Contains(last.RawDetail, "reason=pool_disabled") {
+		t.Fatalf("expected EWMA rawDetail, got %q", last.RawDetail)
+	}
+	if strings.Contains(last.RawDetail, "phase=1/0") {
+		t.Fatalf("unexpected invalid EWMA phase in rawDetail: %q", last.RawDetail)
+	}
+}
+
+func TestAcquireLatencyAwareKeyRecordsPoolExhausted(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	systemUpstreamRuntimeStore = &upstreamRuntimeStore{}
+
+	cfg := models.DefaultSystemConfig()
+	cfg.LatencyAwareMinSamples = 2
+
+	for i := 0; i < 3; i++ {
+		recordUpstreamLatencySample("fast", 100*time.Millisecond, cfg)
+		recordUpstreamLatencySample("slow", 2*time.Second, cfg)
+	}
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "fast", 1); err != nil {
+		t.Fatalf("AddKey fast: %v", err)
+	}
+	if err := sched.AddKey(ctx, "slow", 1); err != nil {
+		t.Fatalf("AddKey slow: %v", err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	exclude := map[string]struct{}{"fast": {}, "slow": {}}
+	key, ok, err := gw.acquireLatencyAwareKey(ctx, cfg, 3, "test.exhausted", exclude)
+	if err != nil {
+		t.Fatalf("acquireLatencyAwareKey: %v", err)
+	}
+	if ok || key != "" {
+		t.Fatalf("expected no key acquired, got ok=%v key=%q", ok, key)
+	}
+
+	snap := systemUpstreamRuntimeStore.snapshot(nil)
+	if len(snap.RecentEvents) == 0 {
+		t.Fatal("expected runtime events")
+	}
+	last := snap.RecentEvents[len(snap.RecentEvents)-1]
+	if last.Stage != "latency_pool_exhausted" {
+		t.Fatalf("expected stage=latency_pool_exhausted, got %q", last.Stage)
+	}
+	if last.Success {
+		t.Fatal("expected success=false for exhausted event")
+	}
+	if !strings.Contains(last.Detail, "候选全部不可用") {
+		t.Fatalf("expected exhausted detail, got %q", last.Detail)
+	}
+	if !strings.Contains(last.RawDetail, "mode=pool") || !strings.Contains(last.RawDetail, "pools hot=") {
+		t.Fatalf("expected pool rawDetail, got %q", last.RawDetail)
+	}
+}

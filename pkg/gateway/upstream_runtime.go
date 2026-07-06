@@ -148,6 +148,10 @@ func upstreamStageLabel(stage string) string {
 		return "上游响应失败"
 	case "upstream_ok":
 		return "上游响应成功"
+	case "latency_pool_skipped":
+		return "延迟感知号池跳过"
+	case "latency_pool_exhausted":
+		return "延迟感知号池候选已满"
 	default:
 		if strings.TrimSpace(stage) == "" {
 			return ""

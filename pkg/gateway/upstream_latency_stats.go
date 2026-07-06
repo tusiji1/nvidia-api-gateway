@@ -113,38 +113,56 @@ func resetUpstreamLatencySamplesForTest() {
 	latencyAwarePoolCounter.Store(0)
 }
 
-// latencyAwarePooledKeys 将 candidates 按 Hot/Warm/Explore 分层，返回一个有序列表供
-// acquireLatencyAwareKey 按序 TryAcquire。
-//
-// 分层规则：
-//   - known：样本数 >= LatencyAwareMinSamples 且 EWMA > 0，按 EWMA 升序排列。
-//   - unknown：样本不足或无 EWMA 的 key，保持候选原始顺序。
-//   - 如果没有 known key，返回 nil，让调用方回退原始 weighted round robin。
-//
-// known 进一步分层（切分点由 cfg.LatencyAwareHotPoolPercent / WarmPoolPercent 控制）：
-//   - Hot pool：EWMA 最快的前 HotPoolPercent%，至少 1 把。
-//   - Warm pool：接下来的 key，直到 known 的 WarmPoolPercent%。
-//   - Cold known：known 剩余部分。
-//   - Explore pool：unknown + Cold known。
-//
-// 选择节奏（基于 atomic counter，按权重总和求模）：
-//   - phase < hotWeight：优先 Hot pool
-//   - phase < hotWeight+warmWeight：优先 Warm pool
-//   - 否则：优先 Explore pool
-//
-// 目标池为空时按 Hot -> Warm -> Explore fallback。
-// 池内使用 counter 对池长度取模做轻量轮转。
-// 返回列表：优先池在前，随后补齐其他池，不重复 key。
-//
-// 如果 cfg.LatencyAwarePoolEnabled 为 false，回到纯 EWMA 排序（latencyAwareRankedKeys）。
-func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
+// latencyAwarePoolSelection 包含 latency-aware 号池选择的完整元数据，
+// 供 acquireLatencyAwareKey 写入 runtime event detail/rawDetail。
+type latencyAwarePoolSelection struct {
+	Keys            []string // 最终排序后的候选列表
+	Mode            string   // "pool", "ewma", "none"
+	PreferredPool   string   // "hot", "warm", "explore", "ewma", "none"
+	ActualPool      string   // 如果 preferred pool 空而 fallback，记录实际第一池
+	Fallback        bool     // preferred pool 为空，回退到其他池
+	Reason          string   // pool_disabled / no_known_keys / no_candidates / ""
+	Counter         int64    // 当前 atomic counter 值
+	Phase           int64    // 当前 phase（counter % total）
+	Cycle           int64    // 权重总和（即 cycle 周期）
+	CandidateCount  int      // 所有候选 key 数量
+	KnownCount      int      // 有足够样本的 key 数量
+	UnknownCount    int      // 样本不足的 key 数量
+	HotCount        int      // Hot 池大小
+	WarmCount       int      // Warm 池大小
+	ExploreCount    int      // Explore 池大小（unknown + coldKnown）
+	HotWeight       int      // 约分后 Hot 选择权重
+	WarmWeight      int      // 约分后 Warm 选择权重
+	ExploreWeight   int      // 约分后 Explore 选择权重
+	HotPoolPercent  int      // Hot 池切分百分比配置
+	WarmPoolPercent int      // Warm 池切分百分比配置
+}
+
+func latencyAwarePooledKeySelection(keys []string, cfg models.SystemConfig) latencyAwarePoolSelection {
+	sel := latencyAwarePoolSelection{CandidateCount: len(keys)}
 	if len(keys) == 0 {
-		return nil
+		sel.Mode = "none"
+		sel.PreferredPool = "none"
+		sel.Reason = "no_candidates"
+		return sel
 	}
 	cfg = models.NormalizeSystemConfig(cfg)
+
 	if !cfg.LatencyAwarePoolEnabled {
-		return latencyAwareRankedKeys(keys, cfg)
+		ranked := latencyAwareRankedKeys(keys, cfg)
+		knownCount, unknownCount := latencyAwareKnownUnknownCounts(keys, cfg)
+		sel.Keys = ranked
+		sel.Mode = "ewma"
+		sel.PreferredPool = "ewma"
+		sel.ActualPool = "ewma"
+		sel.Reason = "pool_disabled"
+		sel.KnownCount = knownCount
+		sel.UnknownCount = unknownCount
+		sel.HotPoolPercent = cfg.LatencyAwareHotPoolPercent
+		sel.WarmPoolPercent = cfg.LatencyAwareWarmPoolPercent
+		return sel
 	}
+
 	minSamples := cfg.LatencyAwareMinSamples
 	if minSamples <= 0 {
 		minSamples = models.DefaultLatencyAwareMinSamples
@@ -153,7 +171,7 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	type keyedEWMA struct {
 		key  string
 		ewma float64
-		idx  int // 原始 candidates 中的序号，用于 unknown 保持原始顺序
+		idx  int
 	}
 
 	known := make([]keyedEWMA, 0, len(keys))
@@ -174,16 +192,20 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	}
 	systemUpstreamLatencyStore.mu.Unlock()
 
+	sel.KnownCount = len(known)
+	sel.UnknownCount = len(unknown)
+
 	if len(known) == 0 {
-		return nil
+		sel.Mode = "none"
+		sel.PreferredPool = "none"
+		sel.Reason = "no_known_keys"
+		return sel
 	}
 
-	// 按 EWMA 升序排列 known
 	sort.SliceStable(known, func(i, j int) bool {
 		return known[i].ewma < known[j].ewma
 	})
 
-	// 分层：Hot 前 hotPoolPercent%（至少 1），Warm 到 warmPoolPercent%。
 	knownLen := len(known)
 	hotPoolPercent := cfg.LatencyAwareHotPoolPercent
 	if hotPoolPercent <= 0 {
@@ -193,14 +215,17 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	if warmPoolPercent <= 0 {
 		warmPoolPercent = models.DefaultLatencyAwareWarmPoolPercent
 	}
-	hotEnd := (knownLen*hotPoolPercent + 99) / 100 // 向上取整，保证至少 1
+	sel.HotPoolPercent = hotPoolPercent
+	sel.WarmPoolPercent = warmPoolPercent
+
+	hotEnd := (knownLen*hotPoolPercent + 99) / 100
 	if hotEnd < 1 {
 		hotEnd = 1
 	}
 	if hotEnd > knownLen {
 		hotEnd = knownLen
 	}
-	warmEnd := knownLen * warmPoolPercent / 100 // 80%
+	warmEnd := knownLen * warmPoolPercent / 100
 	if warmEnd <= hotEnd {
 		warmEnd = hotEnd + 1
 	}
@@ -212,12 +237,14 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 	warm := known[hotEnd:warmEnd]
 	coldKnown := known[warmEnd:]
 
-	// Explore pool = unknown + cold known（unknown 在前，优先探索真正没样本的 key）
 	explore := make([]keyedEWMA, 0, len(unknown)+len(coldKnown))
 	explore = append(explore, unknown...)
 	explore = append(explore, coldKnown...)
 
-	// 选择优先池：按 cfg.LatencyAwareHotSelectionPercent / Warm / Explore 权重求模。
+	sel.HotCount = len(hot)
+	sel.WarmCount = len(warm)
+	sel.ExploreCount = len(explore)
+
 	hotWeight := cfg.LatencyAwareHotSelectionPercent
 	warmWeight := cfg.LatencyAwareWarmSelectionPercent
 	exploreWeight := cfg.LatencyAwareExploreSelectionPercent
@@ -243,21 +270,29 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 		exploreWeight /= divisor
 		total = int64(hotWeight + warmWeight + exploreWeight)
 	}
+	sel.HotWeight = hotWeight
+	sel.WarmWeight = warmWeight
+	sel.ExploreWeight = exploreWeight
+	sel.Cycle = total
 
 	n := latencyAwarePoolCounter.Add(1)
 	phase := (n - 1) % total
+	sel.Counter = n
+	sel.Phase = phase
 
 	var primary, secondary, tertiary []keyedEWMA
 	switch {
 	case phase < int64(hotWeight) && hotWeight > 0:
 		primary, secondary, tertiary = hot, warm, explore
+		sel.PreferredPool = "hot"
 	case phase < int64(hotWeight+warmWeight) && warmWeight > 0:
 		primary, secondary, tertiary = warm, hot, explore
+		sel.PreferredPool = "warm"
 	default:
 		primary, secondary, tertiary = explore, hot, warm
+		sel.PreferredPool = "explore"
 	}
 
-	// 池内轮转：用 counter 对池长度取模作为起始偏移
 	rotate := func(pool []keyedEWMA) []string {
 		if len(pool) == 0 {
 			return nil
@@ -270,7 +305,6 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 		return out
 	}
 
-	// 合并结果：优先池在前，随后补齐其他池，去重
 	seen := make(map[string]struct{}, len(keys))
 	result := make([]string, 0, len(keys))
 	addPool := func(pool []keyedEWMA) {
@@ -283,18 +317,80 @@ func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
 		}
 	}
 
-	// 如果 primary 为空，按 Hot -> Warm -> Explore fallback
 	if len(primary) == 0 {
+		sel.Fallback = true
 		addPool(hot)
 		addPool(warm)
 		addPool(explore)
+		// 记录实际第一池
+		if len(hot) > 0 {
+			sel.ActualPool = "hot"
+		} else if len(warm) > 0 {
+			sel.ActualPool = "warm"
+		} else if len(explore) > 0 {
+			sel.ActualPool = "explore"
+		}
 	} else {
 		addPool(primary)
 		addPool(secondary)
 		addPool(tertiary)
+		sel.ActualPool = sel.PreferredPool
 	}
 
-	return result
+	sel.Keys = result
+	sel.Mode = "pool"
+	return sel
+}
+
+// latencyAwarePooledKeys 将 candidates 按 Hot/Warm/Explore 分层，返回一个有序列表供
+// acquireLatencyAwareKey 按序 TryAcquire。
+//
+// 分层规则：
+//   - known：样本数 >= LatencyAwareMinSamples 且 EWMA > 0，按 EWMA 升序排列。
+//   - unknown：样本不足或无 EWMA 的 key，保持候选原始顺序。
+//   - 如果没有 known key，返回 nil，让调用方回退原始 weighted round robin。
+//
+// known 进一步分层（切分点由 cfg.LatencyAwareHotPoolPercent / WarmPoolPercent 控制）：
+//   - Hot pool：EWMA 最快的前 HotPoolPercent%，至少 1 把。
+//   - Warm pool：接下来的 key，直到 known 的 WarmPoolPercent%。
+//   - Cold known：known 剩余部分。
+//   - Explore pool：unknown + Cold known。
+//
+// 选择节奏（基于 atomic counter，按权重总和求模）：
+//   - phase < hotWeight：优先 Hot pool
+//   - phase < hotWeight+warmWeight：优先 Warm pool
+//   - 否则：优先 Explore pool
+//
+// 目标池为空时按 Hot -> Warm -> Explore fallback。
+// 池内使用 counter 对池长度取模做轻量轮转。
+// 返回列表：优先池在前，随后补齐其他池，不重复 key。
+//
+// 如果 cfg.LatencyAwarePoolEnabled 为 false，回到纯 EWMA 排序（latencyAwareRankedKeys）。
+func latencyAwarePooledKeys(keys []string, cfg models.SystemConfig) []string {
+	return latencyAwarePooledKeySelection(keys, cfg).Keys
+}
+
+func latencyAwareKnownUnknownCounts(keys []string, cfg models.SystemConfig) (int, int) {
+	minSamples := cfg.LatencyAwareMinSamples
+	if minSamples <= 0 {
+		minSamples = models.DefaultLatencyAwareMinSamples
+	}
+	known, unknown := 0, 0
+	systemUpstreamLatencyStore.mu.Lock()
+	defer systemUpstreamLatencyStore.mu.Unlock()
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		record := systemUpstreamLatencyStore.items[key]
+		if record.Samples >= minSamples && record.EWMAMs > 0 {
+			known++
+		} else {
+			unknown++
+		}
+	}
+	return known, unknown
 }
 
 func gcdPositiveInts(values ...int) int {
