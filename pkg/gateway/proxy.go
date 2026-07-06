@@ -104,7 +104,7 @@ func (g *Gateway) acquireLatencyAwareKey(ctx context.Context, cfg models.SystemC
 		recordUpstreamRuntimeEvent(operation, "scheduler_error", "", false, 0, err.Error())
 		return "", false, err
 	}
-	candidates = latencyAwareRankedKeys(candidates, cfg)
+	candidates = latencyAwarePooledKeys(candidates, cfg)
 	for _, key := range candidates {
 		key = strings.TrimSpace(key)
 		if key == "" {
@@ -171,6 +171,28 @@ func (g *Gateway) refreshConversationKeyBinding(affinityID, key string, force bo
 		}
 	}
 	globalConversationAffinityStore.set(affinityID, key)
+}
+
+func (g *Gateway) bindResponseIDToKey(responseID, key string) {
+	responseID = strings.TrimSpace(responseID)
+	key = strings.TrimSpace(key)
+	if responseID == "" || key == "" {
+		return
+	}
+	globalConversationAffinityStore.set("resp:"+responseID, key)
+}
+
+func (g *Gateway) bindResponseIDToConversationKey(responseID, affinityID string) {
+	responseID = strings.TrimSpace(responseID)
+	affinityID = strings.TrimSpace(affinityID)
+	if responseID == "" || affinityID == "" {
+		return
+	}
+	key, ok := globalConversationAffinityStore.get(affinityID)
+	if !ok {
+		return
+	}
+	g.bindResponseIDToKey(responseID, key)
 }
 
 func (g *Gateway) clearConversationKeyBinding(affinityID, key string) {

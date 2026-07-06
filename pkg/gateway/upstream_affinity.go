@@ -4,7 +4,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -41,9 +40,8 @@ func resolveConversationAffinityID(headerValue string, rawBody []byte, masterKey
 	if seed := extractConversationAffinitySeed(rawBody); seed != "" {
 		return seed
 	}
-	if masterKey != nil && masterKey.ID > 0 {
-		return fmt.Sprintf("mk:%d", masterKey.ID)
-	}
+	// 不再使用 masterKey.ID 作为 fallback：避免单用户场景下所有无会话 ID
+	// 的新请求都强粘到同一把上游 key，导致号池利用率不均。
 	if len(rawBody) == 0 {
 		return ""
 	}
