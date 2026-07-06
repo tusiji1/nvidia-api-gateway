@@ -155,3 +155,55 @@ func TestUpdateSystemConfigLatencyAwarePoolExplicitFalseOnLegacyConfig(t *testin
 		t.Fatalf("expected default pool split to be seeded, got hot=%d warm=%d", store.SystemConfig.LatencyAwareHotPoolPercent, store.SystemConfig.LatencyAwareWarmPoolPercent)
 	}
 }
+
+func TestUpdateSystemConfigHedgedDynamicWindowRoundTrip(t *testing.T) {
+	prepareGatewayTestState(t, "https://integrate.api.nvidia.com/v1", []testAPIKey{{Name: "NVIDIA-01", Plaintext: "good-key", Weight: 1, Status: APIKeyStatusActive}})
+
+	app := fiber.New()
+	app.Put("/admin/system", UpdateSystemConfig(scheduler.NewScheduler(nil)))
+	body := strings.NewReader(`{
+		"hedgedRequestsEnabled": true,
+		"hedgedRequestDelayMs": 7000,
+		"hedgedRequestMode": "dynamic_window",
+		"hedgedRequestMaxParallel": 3,
+		"hedgedRequestWindowSecond": 180,
+		"hedgedRequestSlowThresholdMs": 10000,
+		"hedgedRequestWindowMinSamples": 4
+	}`)
+	req := httptest.NewRequest(http.MethodPut, "/admin/system", body)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("system config request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		var payload map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		t.Fatalf("expected 200, got %d payload=%v", resp.StatusCode, payload)
+	}
+
+	var payload struct {
+		Config systemConfigResponse `json:"config"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !payload.Config.HedgedRequestsEnabled || payload.Config.HedgedRequestMode != models.HedgedRequestModeDynamicWindow {
+		t.Fatalf("unexpected hedge response: enabled=%v mode=%s", payload.Config.HedgedRequestsEnabled, payload.Config.HedgedRequestMode)
+	}
+	if payload.Config.HedgedRequestDelayMs != 7000 || payload.Config.HedgedRequestMaxParallel != 3 || payload.Config.HedgedRequestWindowSec != 180 || payload.Config.HedgedRequestSlowThresholdMs != 10000 || payload.Config.HedgedRequestWindowMinSamples != 4 {
+		t.Fatalf("unexpected hedge response config: %+v", payload.Config)
+	}
+
+	store, err := db.ReadStore()
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if !store.SystemConfig.HedgedRequestsEnabled || store.SystemConfig.HedgedRequestMode != models.HedgedRequestModeDynamicWindow {
+		t.Fatalf("unexpected hedge store: enabled=%v mode=%s", store.SystemConfig.HedgedRequestsEnabled, store.SystemConfig.HedgedRequestMode)
+	}
+	if store.SystemConfig.HedgedRequestDelayMs != 7000 || store.SystemConfig.HedgedRequestMaxParallel != 3 || store.SystemConfig.HedgedRequestWindowSec != 180 || store.SystemConfig.HedgedRequestSlowThresholdMs != 10000 || store.SystemConfig.HedgedRequestWindowMinSamples != 4 {
+		t.Fatalf("unexpected hedge store config: %+v", store.SystemConfig)
+	}
+}

@@ -21,7 +21,28 @@ type upstreamLatencyStore struct {
 	items map[string]upstreamLatencyRecord
 }
 
+type hedgeLatencySample struct {
+	At        time.Time
+	ElapsedMs int64
+}
+
+type hedgeLatencyWindowStore struct {
+	mu      sync.Mutex
+	samples []hedgeLatencySample
+}
+
+type hedgeLatencyWindowSnapshot struct {
+	ShouldHedge bool
+	Reason      string
+	SampleCount int
+	SlowCount   int
+	MaxMs       int64
+	ThresholdMs int
+	WindowSec   int
+}
+
 var systemUpstreamLatencyStore = &upstreamLatencyStore{items: map[string]upstreamLatencyRecord{}}
+var systemHedgeLatencyWindowStore = &hedgeLatencyWindowStore{}
 
 // latencyAwarePoolCounter 用于 Hot/Warm/Explore 轮转节奏控制。
 // 具体节奏由 SystemConfig 里的 Hot/Warm/Explore 权重决定。
@@ -49,6 +70,78 @@ func recordUpstreamLatencySample(key string, elapsed time.Duration, cfg models.S
 	record.Samples++
 	record.UpdatedAt = time.Now()
 	systemUpstreamLatencyStore.items[key] = record
+	recordHedgeLatencyWindowSample(elapsed, cfg)
+}
+
+func recordHedgeLatencyWindowSample(elapsed time.Duration, cfg models.SystemConfig) {
+	if elapsed <= 0 {
+		return
+	}
+	cfg = models.NormalizeSystemConfig(cfg)
+	window := time.Duration(cfg.HedgedRequestWindowSec) * time.Second
+	if window <= 0 {
+		window = time.Duration(models.DefaultHedgedRequestWindowSec) * time.Second
+	}
+	now := time.Now()
+	cutoff := now.Add(-window)
+	systemHedgeLatencyWindowStore.mu.Lock()
+	defer systemHedgeLatencyWindowStore.mu.Unlock()
+	kept := systemHedgeLatencyWindowStore.samples[:0]
+	for _, sample := range systemHedgeLatencyWindowStore.samples {
+		if sample.At.After(cutoff) || sample.At.Equal(cutoff) {
+			kept = append(kept, sample)
+		}
+	}
+	kept = append(kept, hedgeLatencySample{At: now, ElapsedMs: elapsed.Milliseconds()})
+	systemHedgeLatencyWindowStore.samples = kept
+}
+
+func dynamicHedgeLatencyWindowSnapshot(cfg models.SystemConfig) hedgeLatencyWindowSnapshot {
+	cfg = models.NormalizeSystemConfig(cfg)
+	threshold := cfg.HedgedRequestSlowThresholdMs
+	if threshold <= 0 {
+		threshold = models.DefaultHedgedRequestSlowThresholdMs
+	}
+	windowSec := cfg.HedgedRequestWindowSec
+	if windowSec <= 0 {
+		windowSec = models.DefaultHedgedRequestWindowSec
+	}
+	minSamples := cfg.HedgedRequestWindowMinSamples
+	if minSamples <= 0 {
+		minSamples = models.DefaultHedgedRequestWindowMinSamples
+	}
+	snapshot := hedgeLatencyWindowSnapshot{
+		Reason:      "window_fast",
+		ThresholdMs: threshold,
+		WindowSec:   windowSec,
+	}
+	cutoff := time.Now().Add(-time.Duration(windowSec) * time.Second)
+	systemHedgeLatencyWindowStore.mu.Lock()
+	defer systemHedgeLatencyWindowStore.mu.Unlock()
+	kept := systemHedgeLatencyWindowStore.samples[:0]
+	for _, sample := range systemHedgeLatencyWindowStore.samples {
+		if sample.At.Before(cutoff) {
+			continue
+		}
+		kept = append(kept, sample)
+		snapshot.SampleCount++
+		if sample.ElapsedMs > snapshot.MaxMs {
+			snapshot.MaxMs = sample.ElapsedMs
+		}
+		if sample.ElapsedMs > int64(threshold) {
+			snapshot.SlowCount++
+		}
+	}
+	systemHedgeLatencyWindowStore.samples = kept
+	if snapshot.SampleCount < minSamples {
+		snapshot.Reason = "insufficient_window_samples"
+		return snapshot
+	}
+	if snapshot.SlowCount > 0 {
+		snapshot.ShouldHedge = true
+		snapshot.Reason = "window_has_slow_sample"
+	}
+	return snapshot
 }
 
 func latencyAwareRankedKeys(keys []string, cfg models.SystemConfig) []string {
@@ -110,6 +203,9 @@ func resetUpstreamLatencySamplesForTest() {
 	systemUpstreamLatencyStore.mu.Lock()
 	defer systemUpstreamLatencyStore.mu.Unlock()
 	systemUpstreamLatencyStore.items = map[string]upstreamLatencyRecord{}
+	systemHedgeLatencyWindowStore.mu.Lock()
+	systemHedgeLatencyWindowStore.samples = nil
+	systemHedgeLatencyWindowStore.mu.Unlock()
 	latencyAwarePoolCounter.Store(0)
 }
 

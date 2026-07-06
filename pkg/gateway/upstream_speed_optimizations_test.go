@@ -84,6 +84,21 @@ func TestNormalizeSystemConfigSpeedOptimizationDefaults(t *testing.T) {
 	if cfg.HedgedRequestDelayMs != models.DefaultHedgedRequestDelayMs {
 		t.Fatalf("unexpected hedge delay default: %d", cfg.HedgedRequestDelayMs)
 	}
+	if cfg.HedgedRequestMode != models.HedgedRequestModeDelay {
+		t.Fatalf("unexpected hedge mode default: %s", cfg.HedgedRequestMode)
+	}
+	if cfg.HedgedRequestMaxParallel != models.DefaultHedgedRequestMaxParallel {
+		t.Fatalf("unexpected hedge max parallel default: %d", cfg.HedgedRequestMaxParallel)
+	}
+	if cfg.HedgedRequestWindowSec != models.DefaultHedgedRequestWindowSec {
+		t.Fatalf("unexpected hedge window default: %d", cfg.HedgedRequestWindowSec)
+	}
+	if cfg.HedgedRequestSlowThresholdMs != models.DefaultHedgedRequestSlowThresholdMs {
+		t.Fatalf("unexpected hedge slow threshold default: %d", cfg.HedgedRequestSlowThresholdMs)
+	}
+	if cfg.HedgedRequestWindowMinSamples != models.DefaultHedgedRequestWindowMinSamples {
+		t.Fatalf("unexpected hedge window min samples default: %d", cfg.HedgedRequestWindowMinSamples)
+	}
 	if !cfg.LatencyAwareSelectionEnabled {
 		t.Fatal("expected latency-aware selection enabled by default")
 	}
@@ -204,6 +219,176 @@ func TestOpenUpstreamStreamMaybeHedgedUsesFasterAlternateKey(t *testing.T) {
 		}
 		_ = sched.ReleaseKey(context.Background(), res.Key)
 	}()
+	if res.Key != "fast-key" {
+		t.Fatalf("expected fast hedge key to win, got %q", res.Key)
+	}
+	body, err := io.ReadAll(res.Reader)
+	if err != nil {
+		t.Fatalf("read hedged stream: %v", err)
+	}
+	if !strings.Contains(string(body), "fast") || strings.Contains(string(body), "slow") {
+		t.Fatalf("expected fast-only stream body, got %s", string(body))
+	}
+	if atomic.LoadInt32(&slowHits) != 1 || atomic.LoadInt32(&fastHits) != 1 {
+		t.Fatalf("expected one hit per attempted key, slow=%d fast=%d", slowHits, fastHits)
+	}
+}
+
+func TestOpenUpstreamStreamMaybeHedgedDynamicWindowSkipsWhenWindowFast(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	var slowHits int32
+	var fastHits int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch r.Header.Get("Authorization") {
+		case "Bearer slow-key":
+			atomic.AddInt32(&slowHits, 1)
+			w.WriteHeader(http.StatusOK)
+			time.Sleep(40 * time.Millisecond)
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		case "Bearer fast-key":
+			atomic.AddInt32(&fastHits, 1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fast\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := models.DefaultSystemConfig()
+	cfg.UpstreamBaseURL = upstream.URL + "/v1"
+	cfg.MaxConcurrency = 2
+	cfg.HedgedRequestsEnabled = true
+	cfg.HedgedRequestMode = models.HedgedRequestModeDynamicWindow
+	cfg.HedgedRequestMaxParallel = 3
+	cfg.HedgedRequestWindowSec = 60
+	cfg.HedgedRequestSlowThresholdMs = 10000
+	cfg.HedgedRequestWindowMinSamples = 2
+	cfg.LatencyAwareSelectionEnabled = false
+	recordUpstreamLatencySample("sample-a", 100*time.Millisecond, cfg)
+	recordUpstreamLatencySample("sample-b", 200*time.Millisecond, cfg)
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "slow-key", 1); err != nil {
+		t.Fatalf("AddKey slow-key failed: %v", err)
+	}
+	if err := sched.AddKey(ctx, "fast-key", 1); err != nil {
+		t.Fatalf("AddKey fast-key failed: %v", err)
+	}
+	acquired, err := sched.TryAcquireSpecificKey(ctx, "slow-key", cfg.MaxConcurrency)
+	if err != nil || !acquired {
+		t.Fatalf("failed to acquire primary slow key: acquired=%v err=%v", acquired, err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	res := gw.openUpstreamStreamMaybeHedged(ctx, cfg, "slow-key", []byte(`{"stream":true}`), "chat.stream", "")
+	if res.Err != nil || res.Retry {
+		t.Fatalf("expected stream success, retry=%v err=%v", res.Retry, res.Err)
+	}
+	defer func() {
+		if res.Cancel != nil {
+			res.Cancel()
+		}
+		if res.Resp != nil && res.Resp.Body != nil {
+			_ = res.Resp.Body.Close()
+		}
+		_ = sched.ReleaseKey(context.Background(), res.Key)
+	}()
+	if res.Key != "slow-key" {
+		t.Fatalf("expected dynamic fast window to keep primary slow-key only, got %q", res.Key)
+	}
+	body, err := io.ReadAll(res.Reader)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if !strings.Contains(string(body), "slow") || strings.Contains(string(body), "fast") {
+		t.Fatalf("expected slow-only stream body, got %s", string(body))
+	}
+	if atomic.LoadInt32(&slowHits) != 1 || atomic.LoadInt32(&fastHits) != 0 {
+		t.Fatalf("expected only primary hit, slow=%d fast=%d", slowHits, fastHits)
+	}
+}
+
+func TestOpenUpstreamStreamMaybeHedgedDynamicWindowStartsImmediateHedgeOnSlowWindow(t *testing.T) {
+	resetUpstreamLatencySamplesForTest()
+	var slowHits int32
+	var fastHits int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch r.Header.Get("Authorization") {
+		case "Bearer slow-key":
+			atomic.AddInt32(&slowHits, 1)
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}\n\n")
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		case "Bearer fast-key":
+			atomic.AddInt32(&fastHits, 1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fast\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := models.DefaultSystemConfig()
+	cfg.UpstreamBaseURL = upstream.URL + "/v1"
+	cfg.MaxConcurrency = 2
+	cfg.HedgedRequestsEnabled = true
+	cfg.HedgedRequestDelayMs = 15000
+	cfg.HedgedRequestMode = models.HedgedRequestModeDynamicWindow
+	cfg.HedgedRequestMaxParallel = 3
+	cfg.HedgedRequestWindowSec = 60
+	cfg.HedgedRequestSlowThresholdMs = 10000
+	cfg.HedgedRequestWindowMinSamples = 2
+	cfg.LatencyAwareSelectionEnabled = false
+	recordUpstreamLatencySample("sample-a", 5*time.Second, cfg)
+	recordUpstreamLatencySample("sample-b", 12*time.Second, cfg)
+
+	sched := scheduler.NewScheduler(nil)
+	ctx := context.Background()
+	if err := sched.AddKey(ctx, "slow-key", 1); err != nil {
+		t.Fatalf("AddKey slow-key failed: %v", err)
+	}
+	if err := sched.AddKey(ctx, "fast-key", 1); err != nil {
+		t.Fatalf("AddKey fast-key failed: %v", err)
+	}
+	acquired, err := sched.TryAcquireSpecificKey(ctx, "slow-key", cfg.MaxConcurrency)
+	if err != nil || !acquired {
+		t.Fatalf("failed to acquire primary slow key: acquired=%v err=%v", acquired, err)
+	}
+
+	gw := NewGateway(sched, nil, nil)
+	startedAt := time.Now()
+	res := gw.openUpstreamStreamMaybeHedged(ctx, cfg, "slow-key", []byte(`{"stream":true}`), "chat.stream", "")
+	if res.Err != nil || res.Retry {
+		t.Fatalf("expected hedged stream success, retry=%v err=%v", res.Retry, res.Err)
+	}
+	defer func() {
+		if res.Cancel != nil {
+			res.Cancel()
+		}
+		if res.Resp != nil && res.Resp.Body != nil {
+			_ = res.Resp.Body.Close()
+		}
+		_ = sched.ReleaseKey(context.Background(), res.Key)
+	}()
+	if elapsed := time.Since(startedAt); elapsed >= 200*time.Millisecond {
+		t.Fatalf("expected immediate hedge to win quickly, elapsed=%s", elapsed)
+	}
 	if res.Key != "fast-key" {
 		t.Fatalf("expected fast hedge key to win, got %q", res.Key)
 	}

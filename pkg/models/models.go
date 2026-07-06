@@ -21,13 +21,19 @@ const (
 	DefaultStreamIdleTimeoutSec = 600
 	// DefaultStreamKeepAliveSec 控制空闲期 SSE 心跳注释帧的发送间隔；
 	// 防止中间代理 / CDN / Cloudflare 因为长时间没有响应字节而 RST 连接。
-	DefaultStreamKeepAliveSec      = 15
-	DefaultTransportRetryCount     = 2
-	DefaultTransportRetryBackoffMs = 300
-	DefaultAffinitySoftExpirySec   = 30 * 60
-	DefaultHedgedRequestDelayMs    = 15000
-	DefaultLatencyAwareMinSamples  = 2
-	DefaultLatencyAwareEwmaAlpha   = 35
+	DefaultStreamKeepAliveSec            = 15
+	DefaultTransportRetryCount           = 2
+	DefaultTransportRetryBackoffMs       = 300
+	DefaultAffinitySoftExpirySec         = 30 * 60
+	DefaultHedgedRequestDelayMs          = 15000
+	DefaultHedgedRequestMaxParallel      = 2
+	DefaultHedgedRequestWindowSec        = 300
+	DefaultHedgedRequestSlowThresholdMs  = 10000
+	DefaultHedgedRequestWindowMinSamples = 3
+	DefaultLatencyAwareMinSamples        = 2
+	DefaultLatencyAwareEwmaAlpha         = 35
+	HedgedRequestModeDelay               = "delay"
+	HedgedRequestModeDynamicWindow       = "dynamic_window"
 	// Latency-aware Hot/Warm/Explore 号池策略默认值。保持与历史硬编码行为一致。
 	DefaultLatencyAwarePoolEnabled             = true
 	DefaultLatencyAwareHotSelectionPercent     = 70
@@ -184,10 +190,16 @@ type SystemConfig struct {
 	// 以避免因为硬过期切 key 打散 NVIDIA prefix cache。失败或不可用时仍会回退到正常调度。
 	AffinitySoftExpiryEnabled bool `json:"affinity_soft_expiry_enabled"`
 	AffinitySoftExpirySec     int  `json:"affinity_soft_expiry_second,omitempty"`
-	// HedgedRequestsEnabled 会在首个上游长时间未产出 meaningful SSE 时并发打开第二个 key，谁先返回用谁。
-	// 该功能会增加上游消耗，默认关闭。
-	HedgedRequestsEnabled bool `json:"hedged_requests_enabled"`
-	HedgedRequestDelayMs  int  `json:"hedged_request_delay_ms,omitempty"`
+	// HedgedRequestsEnabled 控制流式延迟对冲总开关。
+	// mode=delay 时，主请求超过 HedgedRequestDelayMs 后打开备用 key。
+	// mode=dynamic_window 时，只有最近窗口内出现慢首段，才在请求开始时并发多 key。
+	HedgedRequestsEnabled         bool   `json:"hedged_requests_enabled"`
+	HedgedRequestDelayMs          int    `json:"hedged_request_delay_ms,omitempty"`
+	HedgedRequestMode             string `json:"hedged_request_mode,omitempty"`
+	HedgedRequestMaxParallel      int    `json:"hedged_request_max_parallel,omitempty"`
+	HedgedRequestWindowSec        int    `json:"hedged_request_window_second,omitempty"`
+	HedgedRequestSlowThresholdMs  int    `json:"hedged_request_slow_threshold_ms,omitempty"`
+	HedgedRequestWindowMinSamples int    `json:"hedged_request_window_min_samples,omitempty"`
 	// LatencyAwareSelectionEnabled 对没有 affinity 命中的新请求，优先尝试近期 EWMA 首段延迟较低的 key。
 	LatencyAwareSelectionEnabled bool `json:"latency_aware_selection_enabled"`
 	LatencyAwareMinSamples       int  `json:"latency_aware_min_samples,omitempty"`
@@ -235,6 +247,11 @@ func DefaultSystemConfig() SystemConfig {
 		AffinitySoftExpirySec:               DefaultAffinitySoftExpirySec,
 		HedgedRequestsEnabled:               false,
 		HedgedRequestDelayMs:                DefaultHedgedRequestDelayMs,
+		HedgedRequestMode:                   HedgedRequestModeDelay,
+		HedgedRequestMaxParallel:            DefaultHedgedRequestMaxParallel,
+		HedgedRequestWindowSec:              DefaultHedgedRequestWindowSec,
+		HedgedRequestSlowThresholdMs:        DefaultHedgedRequestSlowThresholdMs,
+		HedgedRequestWindowMinSamples:       DefaultHedgedRequestWindowMinSamples,
 		LatencyAwareSelectionEnabled:        true,
 		LatencyAwareMinSamples:              DefaultLatencyAwareMinSamples,
 		LatencyAwareEwmaAlpha:               DefaultLatencyAwareEwmaAlpha,
@@ -373,6 +390,29 @@ func NormalizeSystemConfig(cfg SystemConfig) SystemConfig {
 	}
 	if cfg.HedgedRequestDelayMs <= 0 {
 		cfg.HedgedRequestDelayMs = defaults.HedgedRequestDelayMs
+	}
+	cfg.HedgedRequestMode = strings.ToLower(strings.TrimSpace(cfg.HedgedRequestMode))
+	switch cfg.HedgedRequestMode {
+	case "", "delayed", "delay":
+		cfg.HedgedRequestMode = HedgedRequestModeDelay
+	case "dynamic", "window", "dynamic_window":
+		cfg.HedgedRequestMode = HedgedRequestModeDynamicWindow
+	default:
+		cfg.HedgedRequestMode = defaults.HedgedRequestMode
+	}
+	if cfg.HedgedRequestMaxParallel <= 1 {
+		cfg.HedgedRequestMaxParallel = defaults.HedgedRequestMaxParallel
+	} else if cfg.HedgedRequestMaxParallel > 5 {
+		cfg.HedgedRequestMaxParallel = 5
+	}
+	if cfg.HedgedRequestWindowSec <= 0 {
+		cfg.HedgedRequestWindowSec = defaults.HedgedRequestWindowSec
+	}
+	if cfg.HedgedRequestSlowThresholdMs <= 0 {
+		cfg.HedgedRequestSlowThresholdMs = defaults.HedgedRequestSlowThresholdMs
+	}
+	if cfg.HedgedRequestWindowMinSamples <= 0 {
+		cfg.HedgedRequestWindowMinSamples = defaults.HedgedRequestWindowMinSamples
 	}
 	if cfg.LatencyAwareMinSamples <= 0 {
 		cfg.LatencyAwareMinSamples = defaults.LatencyAwareMinSamples

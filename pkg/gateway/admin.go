@@ -71,6 +71,11 @@ type systemConfigResponse struct {
 	AffinitySoftExpirySec               int    `json:"affinitySoftExpirySecond"`
 	HedgedRequestsEnabled               bool   `json:"hedgedRequestsEnabled"`
 	HedgedRequestDelayMs                int    `json:"hedgedRequestDelayMs"`
+	HedgedRequestMode                   string `json:"hedgedRequestMode"`
+	HedgedRequestMaxParallel            int    `json:"hedgedRequestMaxParallel"`
+	HedgedRequestWindowSec              int    `json:"hedgedRequestWindowSecond"`
+	HedgedRequestSlowThresholdMs        int    `json:"hedgedRequestSlowThresholdMs"`
+	HedgedRequestWindowMinSamples       int    `json:"hedgedRequestWindowMinSamples"`
 	LatencyAwareSelectionEnabled        bool   `json:"latencyAwareSelectionEnabled"`
 	LatencyAwareMinSamples              int    `json:"latencyAwareMinSamples"`
 	LatencyAwareEwmaAlpha               int    `json:"latencyAwareEwmaAlpha"`
@@ -104,6 +109,11 @@ type updateSystemConfigRequest struct {
 	AffinitySoftExpirySec               *int    `json:"affinitySoftExpirySecond"`
 	HedgedRequestsEnabled               *bool   `json:"hedgedRequestsEnabled"`
 	HedgedRequestDelayMs                *int    `json:"hedgedRequestDelayMs"`
+	HedgedRequestMode                   *string `json:"hedgedRequestMode"`
+	HedgedRequestMaxParallel            *int    `json:"hedgedRequestMaxParallel"`
+	HedgedRequestWindowSec              *int    `json:"hedgedRequestWindowSecond"`
+	HedgedRequestSlowThresholdMs        *int    `json:"hedgedRequestSlowThresholdMs"`
+	HedgedRequestWindowMinSamples       *int    `json:"hedgedRequestWindowMinSamples"`
 	LatencyAwareSelectionEnabled        *bool   `json:"latencyAwareSelectionEnabled"`
 	LatencyAwareMinSamples              *int    `json:"latencyAwareMinSamples"`
 	LatencyAwareEwmaAlpha               *int    `json:"latencyAwareEwmaAlpha"`
@@ -524,6 +534,21 @@ func UpdateSystemConfig(sched *scheduler.Scheduler) fiber.Handler {
 			if req.HedgedRequestDelayMs != nil {
 				cfg.HedgedRequestDelayMs = *req.HedgedRequestDelayMs
 			}
+			if req.HedgedRequestMode != nil {
+				cfg.HedgedRequestMode = strings.TrimSpace(*req.HedgedRequestMode)
+			}
+			if req.HedgedRequestMaxParallel != nil {
+				cfg.HedgedRequestMaxParallel = *req.HedgedRequestMaxParallel
+			}
+			if req.HedgedRequestWindowSec != nil {
+				cfg.HedgedRequestWindowSec = *req.HedgedRequestWindowSec
+			}
+			if req.HedgedRequestSlowThresholdMs != nil {
+				cfg.HedgedRequestSlowThresholdMs = *req.HedgedRequestSlowThresholdMs
+			}
+			if req.HedgedRequestWindowMinSamples != nil {
+				cfg.HedgedRequestWindowMinSamples = *req.HedgedRequestWindowMinSamples
+			}
 			if req.LatencyAwareSelectionEnabled != nil {
 				cfg.LatencyAwareSelectionEnabled = *req.LatencyAwareSelectionEnabled
 			}
@@ -615,6 +640,11 @@ func newSystemConfigResponse(cfg models.SystemConfig) systemConfigResponse {
 		AffinitySoftExpirySec:               cfg.AffinitySoftExpirySec,
 		HedgedRequestsEnabled:               cfg.HedgedRequestsEnabled,
 		HedgedRequestDelayMs:                cfg.HedgedRequestDelayMs,
+		HedgedRequestMode:                   cfg.HedgedRequestMode,
+		HedgedRequestMaxParallel:            cfg.HedgedRequestMaxParallel,
+		HedgedRequestWindowSec:              cfg.HedgedRequestWindowSec,
+		HedgedRequestSlowThresholdMs:        cfg.HedgedRequestSlowThresholdMs,
+		HedgedRequestWindowMinSamples:       cfg.HedgedRequestWindowMinSamples,
 		LatencyAwareSelectionEnabled:        cfg.LatencyAwareSelectionEnabled,
 		LatencyAwareMinSamples:              cfg.LatencyAwareMinSamples,
 		LatencyAwareEwmaAlpha:               cfg.LatencyAwareEwmaAlpha,

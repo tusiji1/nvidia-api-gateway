@@ -27,6 +27,11 @@ interface SystemConfig {
   affinitySoftExpirySecond: number;
   hedgedRequestsEnabled: boolean;
   hedgedRequestDelayMs: number;
+  hedgedRequestMode: string;
+  hedgedRequestMaxParallel: number;
+  hedgedRequestWindowSecond: number;
+  hedgedRequestSlowThresholdMs: number;
+  hedgedRequestWindowMinSamples: number;
   latencyAwareSelectionEnabled: boolean;
   latencyAwareMinSamples: number;
   latencyAwareEwmaAlpha: number;
@@ -84,6 +89,11 @@ const defaultConfig: SystemConfig = {
   affinitySoftExpirySecond: 1800,
   hedgedRequestsEnabled: false,
   hedgedRequestDelayMs: 15000,
+  hedgedRequestMode: "delay",
+  hedgedRequestMaxParallel: 2,
+  hedgedRequestWindowSecond: 300,
+  hedgedRequestSlowThresholdMs: 10000,
+  hedgedRequestWindowMinSamples: 3,
   latencyAwareSelectionEnabled: true,
   latencyAwareMinSamples: 2,
   latencyAwareEwmaAlpha: 35,
@@ -261,6 +271,8 @@ export default function SystemConfigPage() {
 
   const latencyAwareControlsDisabled = loading || !config.latencyAwareSelectionEnabled;
   const latencyAwarePoolInputsDisabled = latencyAwareControlsDisabled || !config.latencyAwarePoolEnabled;
+  const hedgeControlsDisabled = loading || !config.hedgedRequestsEnabled;
+  const dynamicHedgeControlsDisabled = hedgeControlsDisabled || config.hedgedRequestMode !== "dynamic_window";
 
   return (
     <div className="space-y-6">
@@ -392,14 +404,46 @@ export default function SystemConfigPage() {
             </label>
 
             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-sm leading-7 text-amber-800">
-              延迟对冲会在主请求超过阈值还没有首段 SSE 时并发打开第二个 NVIDIA key，谁先返回用谁。它能降低 P95/P99，但可能增加上游请求量并分散 cache，建议只在上游波动明显时开启。
+              流式对冲会并发占用多把 NVIDIA key，最快返回首段的请求胜出。动态窗口模式只在最近窗口出现慢首段时立即并发；窗口内都低于阈值时不并发。
             </div>
             <Toggle label="启用流式延迟对冲" checked={config.hedgedRequestsEnabled} onChange={(value) => updateField("hedgedRequestsEnabled", value)} />
+            <div className="grid gap-4 md:grid-cols-2">
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">对冲模式</span>
+                <Select value={config.hedgedRequestMode || "delay"} onChange={(e) => updateField("hedgedRequestMode", e.target.value)} disabled={hedgeControlsDisabled}>
+                  <option value="delay">延迟触发</option>
+                  <option value="dynamic_window">动态窗口立即并发</option>
+                </Select>
+                <span className="block text-xs leading-6 text-slate-400">动态窗口模式会先看最近首段耗时样本；窗口内都低于慢阈值时，不启动并发请求。</span>
+              </label>
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">最大并发路数</span>
+                <Input type="number" min="2" max="5" value={String(config.hedgedRequestMaxParallel)} onChange={(e) => updateField("hedgedRequestMaxParallel", Number(e.target.value))} disabled={hedgeControlsDisabled} />
+                <span className="block text-xs leading-6 text-slate-400">包含主请求。推荐 2，最多 5；值越高，上游消耗和并发占用越大。</span>
+              </label>
+            </div>
             <label className="space-y-2 block">
-              <span className="text-sm text-slate-500">对冲启动延迟（毫秒）</span>
-              <Input type="number" min="1000" value={String(config.hedgedRequestDelayMs)} onChange={(e) => updateField("hedgedRequestDelayMs", Number(e.target.value))} disabled={loading || !config.hedgedRequestsEnabled} />
-              <span className="block text-xs leading-6 text-slate-400">推荐 10000~20000。设置过低会频繁双发请求；设置过高则只保护极慢请求。</span>
+              <span className="text-sm text-slate-500">延迟模式启动阈值（毫秒）</span>
+              <Input type="number" min="1" value={String(config.hedgedRequestDelayMs)} onChange={(e) => updateField("hedgedRequestDelayMs", Number(e.target.value))} disabled={hedgeControlsDisabled || config.hedgedRequestMode !== "delay"} />
+              <span className="block text-xs leading-6 text-slate-400">仅延迟触发模式使用。推荐 10000~20000；设置过低会频繁双发请求。</span>
             </label>
+            <div className="grid gap-4 md:grid-cols-3">
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">动态窗口长度（秒）</span>
+                <Input type="number" min="10" value={String(config.hedgedRequestWindowSecond)} onChange={(e) => updateField("hedgedRequestWindowSecond", Number(e.target.value))} disabled={dynamicHedgeControlsDisabled} />
+                <span className="block text-xs leading-6 text-slate-400">只统计这个窗口内的首段耗时样本。推荐 300。</span>
+              </label>
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">慢首段阈值（毫秒）</span>
+                <Input type="number" min="1000" value={String(config.hedgedRequestSlowThresholdMs)} onChange={(e) => updateField("hedgedRequestSlowThresholdMs", Number(e.target.value))} disabled={dynamicHedgeControlsDisabled} />
+                <span className="block text-xs leading-6 text-slate-400">窗口内任一样本超过该值时，后续请求会立即并发。你的目标值可设 10000。</span>
+              </label>
+              <label className="space-y-2 block">
+                <span className="text-sm text-slate-500">窗口最小样本数</span>
+                <Input type="number" min="1" value={String(config.hedgedRequestWindowMinSamples)} onChange={(e) => updateField("hedgedRequestWindowMinSamples", Number(e.target.value))} disabled={dynamicHedgeControlsDisabled} />
+                <span className="block text-xs leading-6 text-slate-400">样本不足时不立即并发，避免刚启动后误判。推荐 3。</span>
+              </label>
+            </div>
 
             <Toggle label="启用延迟感知 key 选择" checked={config.latencyAwareSelectionEnabled} onChange={(value) => updateField("latencyAwareSelectionEnabled", value)} />
             <div className="grid gap-4 md:grid-cols-2">
